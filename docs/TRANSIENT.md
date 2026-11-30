@@ -116,11 +116,28 @@ approaches the spatial error (this case is tested).
 
 ### How reference accuracy is judged
 
-Each reference is compared with a coarser one (half the time steps, or half the elements). That difference is used as
-the uncertainty of the reference; for a converging sequence it is larger than the error of the finer one, but it is an
-estimate, not a bound. A value is used only if the uncertainty is **at most 2 % of it**. By the triangle inequality the
-measured norm is then within about 2 % of the true one, and an order computed from two such values moves by at most
-log₂(1.02/0.98) ≈ 0.06. Values that fail are marked † and excluded from rates. Differences below 1e-11 × solution scale
+Each reference is compared with a coarser one (half the time steps, or half the elements). That difference, or the sum
+of the two differences when both mesh and time step enter (plus, for H¹ against an exact solution, the uncertainty of its
+numerical derivative), is the **estimated** uncertainty η. It is not a proven upper bound on the error of the reference.
+A value m is marked reliable only if **η ≤ 2 % of m**. This is an **acceptance criterion**, not a guarantee that m is
+within 2 % of the true error.
+
+What the triangle inequality gives: let v be the computed function, w the numerical reference and w\* the solution that
+w stands in for. With m = ‖v − w‖, the wanted value τ = ‖v − w\*‖ and the reference error δ = ‖w − w\*‖,
+
+    |m − τ| ≤ δ.
+
+The bound involves δ, which is unknown, not η. **Only if δ ≤ η also holds** does an accepted value satisfy
+|m − τ| ≤ 0.02 m, that is 0.98 m ≤ τ ≤ 1.02 m; for two such values, with h or Δt halved, the observed order then
+differs from the order of the true errors by at most log₂(1.02/0.98) ≈ 0.06. The code does not establish δ ≤ η. For a
+single difference ‖w − w_c‖ with a coarser reference w_c it would follow if the error of w_c were at least twice δ,
+because ‖w − w_c‖ ≥ ‖w_c − w\*‖ − δ. Such a reduction is expected in the asymptotic convergence range, which is assumed
+here and not proven. (For the maximum, these inequalities refer to maxima over the same sample points.)
+
+The agreement within 2 % that `tests_transient_error.js` observes between reference-based values and true errors is a
+result for the tested problems only.
+
+Values that fail the criterion are marked † and excluded from rates. Differences below 1e-11 × solution scale
 (accumulated rounding; divided by h for H¹) are marked r. If no rate can be formed, "—" is shown.
 
 ### Convergence studies
