@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FEM LAB · Time Dependent</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js", "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/" } }</script>
+<style>
+/* Renk belirteçleri index.html ile aynıdır (aynı görsel kimlik). Neden kopya: statik sayfanın stili satır içidir; onu
+   dosyaya çıkarmak statik sayfayı yeniden düzenlemek olurdu. */
+:root {
+  --page: #ffffff;  --surface: #ffffff;  --ink: #0b0b0b;  --ink-2: #3d3d3d;  --muted: #707070;
+  --grid: #ededed;  --axis: #c7c7c7;  --border: rgba(11,11,11,0.12);
+  --c-input: #E8318A;  --c-ref: #1D6BFF;  --c-fem: #FF3B30;  --c-basis: #00B386;  --c-basis-soft: #9BE3CC;  --c-err: #FFA600;  --c-mesh: #64748B;
+  --ui-accent: #E4572E;
+  --font-body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --page: #0b0b0b;  --surface: #111111;  --ink: #f2f2f2;  --ink-2: #c9c9c9;  --muted: #8f8f8f;
+    --grid: #232323;  --axis: #3c3c3c;  --border: rgba(255,255,255,0.14);
+    --c-input: #FF5FAE;  --c-ref: #4D9BFF;  --c-fem: #FF5A47;  --c-basis: #19E3A6;  --c-basis-soft: #1E6B55;  --c-err: #FFC21A;  --c-mesh: #94A3B8;
+    --ui-accent: #F47B55;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0b0b0b;  --surface: #111111;  --ink: #f2f2f2;  --ink-2: #c9c9c9;  --muted: #8f8f8f;
+  --grid: #232323;  --axis: #3c3c3c;  --border: rgba(255,255,255,0.14);
+  --c-input: #FF5FAE;  --c-ref: #4D9BFF;  --c-fem: #FF5A47;  --c-basis: #19E3A6;  --c-basis-soft: #1E6B55;  --c-err: #FFC21A;  --c-mesh: #94A3B8;
+  --ui-accent: #F47B55;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; }
+body { background: var(--page); color: var(--ink); font: 15px/1.5 var(--font-body); }
+h1, h2, h3, h4 { margin: 0; font-weight: 600; text-wrap: balance; }
+a { color: inherit; }
+.top { max-width: 1280px; margin: 0 auto; padding: 24px 24px 18px; }
+.top-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.brand h1 { font-size: 24px; font-weight: 700; letter-spacing: 0.14em; }
+.brand .tag { display: block; font: 12px var(--font-mono); letter-spacing: 0.06em; color: var(--muted); margin-top: 2px; }
+.top-actions { display: flex; align-items: center; gap: 10px; }
+.nav-link { font: 12px var(--font-mono); padding: 6px 12px; border: 1px solid var(--axis); border-radius: 999px; text-decoration: none; color: var(--ink-2); }
+.top p { margin: 8px 0 0; color: var(--ink-2); max-width: 80ch; }
+.theme { display: inline-flex; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: 999px; }
+.theme button { border: 0; border-radius: 999px; background: transparent; color: var(--muted); padding: 4px 10px; font: 12px var(--font-mono); cursor: pointer; }
+.theme button[aria-checked="true"] { background: var(--ink); color: var(--page); }
+
+.layout { display: grid; grid-template-columns: 310px minmax(0, 1fr); gap: 20px; max-width: 1280px; margin: 0 auto; padding: 0 24px 48px; align-items: start; }
+.panel { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; min-width: 0; }
+.controls { display: flex; flex-direction: column; gap: 14px; }
+fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+legend, .label { font: 11px var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); padding: 0; margin-bottom: 6px; }
+/* Denklem büyük harfe çevrilen etiket stiline konmaz: α → A, ∂t → ∂T olurdu. */
+.equation { font: 14px var(--font-mono); color: var(--ink); }
+.row { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 8px; align-items: center; }
+.row label { font: 13px var(--font-mono); color: var(--ink-2); }
+input[type="text"], select { width: 100%; padding: 7px 9px; border: 1px solid var(--axis); border-radius: 6px; background: var(--page); color: var(--ink); font: 13.5px var(--font-mono); }
+input[type="range"] { width: 100%; accent-color: var(--ui-accent); }
+:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 2px; }
+button { font: 500 14px var(--font-body); cursor: pointer; border-radius: 6px; }
+button:disabled { opacity: 0.5; cursor: default; }
+.primary { padding: 9px 14px; border: 1px solid var(--ink); background: var(--ink); color: var(--page); }
+.ghost { padding: 5px 10px; border: 1px solid var(--axis); background: transparent; color: var(--ink-2); font-size: 13px; }
+.hint { font-size: 12.5px; color: var(--muted); margin: 0; }
+.error { color: var(--ink); font-size: 13px; border-left: 3px solid var(--c-fem); padding-left: 8px; }
+.error:empty { display: none; }
+
+main { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.stages { display: flex; flex-wrap: wrap; gap: 6px; }
+.stages button { padding: 3px 10px; border: 1px solid var(--axis); background: transparent; color: var(--muted); font: 12px var(--font-mono); border-radius: 999px; }
+.stages button[aria-current="step"] { background: var(--ink); color: var(--page); border-color: var(--ink); }
+.stage-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-top: 12px; }
+.stage-head p { margin: 4px 0 0; font-size: 13.5px; color: var(--ink-2); max-width: 78ch; }
+.stage-nav { display: flex; gap: 6px; flex: none; }
+#formulas { overflow-x: auto; margin-top: 6px; border-top: 1px solid var(--grid); }
+#formulas:empty { display: none; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-top: 10px; font: 12.5px var(--font-mono); color: var(--ink-2); }
+.toolbar label { display: inline-flex; gap: 5px; align-items: center; }
+.toolbar input[type="range"] { width: 190px; }
+.toolbar select { width: auto; padding: 3px 6px; font-size: 12px; }
+.banner { border-left: 3px solid var(--c-ref); padding: 6px 10px; margin-top: 10px; font-size: 13.5px; }
+.banner.estimate { border-left-color: var(--c-err); }
+#details h4 { font-size: 14px; margin-top: 18px; }
+#details .read { font-size: 13.5px; color: var(--ink-2); margin: 6px 0 0; max-width: 80ch; }
+#details ul.read { padding-left: 18px; }
+.chart svg { display: block; width: 100%; }
+.chart text { fill: var(--muted); font: 11px var(--font-mono); }
+.chart .title { fill: var(--ink-2); }
+.chart .grid { stroke: var(--grid); }
+.chart .axis { stroke: var(--axis); }
+.chart .mesh { stroke: var(--c-mesh); stroke-dasharray: 3 3; opacity: 0.45; }
+.chart .strong { fill: var(--ink); font-weight: 500; }
+.chart .hit { cursor: pointer; }
+.chart { margin-top: 8px; }
+.probe { font: 12.5px var(--font-mono); color: var(--ink-2); min-height: 20px; }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12.5px; color: var(--muted); margin-top: 4px; }
+.legend i { display: inline-block; width: 20px; height: 0; border-top: 3px solid; vertical-align: middle; margin-right: 6px; }
+.matrices { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 10px; align-items: flex-start; }
+.matrix { max-width: 100%; overflow-x: auto; }
+.matrix caption { font: 12px var(--font-mono); color: var(--ink-2); text-align: left; padding-bottom: 4px; white-space: nowrap; }
+.matrix table, table.plain { border-collapse: collapse; font: 12px var(--font-mono); font-variant-numeric: tabular-nums; }
+.matrix th, table.plain th { color: var(--muted); font-weight: 400; padding: 2px 7px; }
+.matrix td, table.plain td { border: 1px solid var(--grid); padding: 3px 7px; text-align: right; white-space: nowrap; }
+.matrix td.block { background: color-mix(in srgb, var(--c-basis) 18%, transparent); border-color: var(--c-basis); }
+.matrix td.zero { color: var(--muted); }
+table.plain td:first-child { text-align: left; color: var(--ink-2); }
+.table-wrap { overflow-x: auto; margin-top: 10px; }
+.warnings { margin: 10px 0 0; padding: 0; list-style: none; }
+.warnings li { border-left: 3px solid var(--c-err); padding: 3px 10px; font-size: 13px; margin-top: 6px; }
+.playbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--grid); }
+.playbar input[type="range"] { flex: 1 1 200px; width: auto; min-width: 140px; }
+.playbar select { width: auto; padding: 3px 6px; font-size: 12px; }
+.playbar .primary { padding: 6px 14px; min-width: 76px; }
+.time { font: 13px var(--font-mono); min-width: 22ch; }
+#surface { margin-top: 8px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; touch-action: none; min-height: 60px; }
+#surface canvas { display: block; }
+.empty { padding: 40px 16px; text-align: center; color: var(--ink-2); }
+#stale { border-left: 3px solid var(--c-err); padding: 6px 10px; font-size: 13px; margin: 0; }
+#stage-body.outdated { opacity: 0.4; }
+@media (max-width: 860px) {
+  .layout { grid-template-columns: minmax(0, 1fr); padding: 0 16px 32px; }
+  .top { padding: 20px 16px 14px; }
+  .stage-head { flex-direction: column; }
+}
+</style>
+<script>try { var t = localStorage.getItem('fem-theme'); if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t); } catch (e) {}</script>
+<script>window.MathJax = { tex: { inlineMath: [['$', '$']] }, svg: { fontCache: 'local' }, startup: { typeset: false } };</script>
+<script src="https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-svg.js"></script>
+</head>
+<body>
+
+<header class="top">
+  <div class="top-row">
+    <div class="brand"><h1>FEM LAB</h1><span class="tag">TIME DEPENDENT · 1D HEAT EQUATION</span></div>
+    <div class="top-actions">
+      <a class="nav-link" href="/">← Steady solver</a>
+      <div class="theme" role="radiogroup" aria-label="Appearance">
+        <button type="button" role="radio" data-theme-choice="auto">Auto</button>
+        <button type="button" role="radio" data-theme-choice="light">Light</button>
+        <button type="button" role="radio" data-theme-choice="dark">Dark</button>
+      </div>
+    </div>
+  </div>
+  <p>Define a transient heat conduction problem, run the Galerkin finite element solver with the θ-method, and follow it from the differential equation to the computed evolution. Notation: Pepper &amp; Heinrich, Section 3.6.</p>
+</header>
+
+<div class="layout">
+  <form class="panel controls" id="form" autocomplete="off" novalidate>
+    <fieldset>
+      <legend>Equation</legend>
+      <div class="equation">∂T/∂t − α ∂²T/∂x² = 0</div>
+      <div class="row"><label for="f-alpha">α</label><input type="text" id="f-alpha" placeholder="value, or one per element"></div>
+      <div class="row"><label for="f-L">x ∈ [0, L]</label><input type="text" id="f-L" placeholder="L"></div>
+    </fieldset>
+    <fieldset>
+      <legend>Mesh</legend>
+      <div class="row"><label for="f-n">n = <span id="n-out"></span></label><input type="range" id="f-n" min="1" max="64" step="1" value="4"></div>
+      <div class="row"><label for="f-p">Degree p</label><select id="f-p"><option value="1">1 · linear</option><option value="2">2 · quadratic</option><option value="3">3 · cubic</option></select></div>
+    </fieldset>
+    <fieldset>
+      <legend>Initial condition</legend>
+      <div class="row"><label for="f-T0">T(x, 0)</label><input type="text" id="f-T0" placeholder="function of x"></div>
+    </fieldset>
+    <fieldset>
+      <legend>Boundary conditions</legend>
+      <div class="row"><label for="f-left-type">x = 0</label><select id="f-left-type"><option value="">choose…</option><option value="dirichlet">T prescribed</option><option value="convection">convection</option><option value="insulated">insulated</option></select></div>
+      <div class="row" id="left-h-row"><label for="f-left-h">h</label><input type="text" id="f-left-h" placeholder="convection coefficient"></div>
+      <div class="row" id="left-value-row"><label for="f-left-value" id="left-value-label">T(t)</label><input type="text" id="f-left-value" placeholder="number or function of t"></div>
+      <div class="row"><label for="f-right-type">x = L</label><select id="f-right-type"><option value="">choose…</option><option value="dirichlet">T prescribed</option><option value="convection">convection</option><option value="insulated">insulated</option></select></div>
+      <div class="row" id="right-h-row"><label for="f-right-h">h</label><input type="text" id="f-right-h" placeholder="convection coefficient"></div>
+      <div class="row" id="right-value-row"><label for="f-right-value" id="right-value-label">T(t)</label><input type="text" id="f-right-value" placeholder="number or function of t"></div>
+      <div class="row" id="rhocp-row"><label for="f-rhoCp">ρc_p</label><input type="text" id="f-rhoCp" placeholder="volumetric heat capacity"></div>
+    </fieldset>
+    <fieldset>
+      <legend>Time integration</legend>
+      <div class="row"><label for="f-theta">θ</label><select id="f-theta"><option value="1">1 · backward implicit</option><option value="0.5">1/2 · Crank–Nicolson</option><option value="0">0 · forward Euler</option></select></div>
+      <div class="row"><label for="f-dt">Δt</label><input type="text" id="f-dt" placeholder="time step"></div>
+      <div class="row"><label for="f-tEnd">t end</label><input type="text" id="f-tEnd" placeholder="multiple of Δt"></div>
+    </fieldset>
+    <fieldset>
+      <legend>Exact solution (optional)</legend>
+      <div class="row"><label for="f-exact">T(x, t)</label><input type="text" id="f-exact" placeholder="leave empty if unknown"></div>
+      <p class="hint">Used only for error analysis, after it passes sampled checks of the equation and conditions.</p>
+    </fieldset>
+    <button type="submit" class="primary" id="run">Run simulation</button>
+    <div class="error" id="error" role="alert"></div>
+  </form>
+
+  <main>
+    <section class="panel empty" id="empty">
+      <h3>No simulation yet</h3>
+      <p>Enter the coefficient, domain, initial and boundary conditions and the time settings, then run the simulation. Every figure on this page is drawn from that computation.</p>
+    </section>
+
+    <section class="panel" id="viewer" hidden>
+      <p id="stale" hidden>The inputs changed after this run. The figures still show the previous problem; run the simulation again.</p>
+      <nav class="stages" id="stages" aria-label="Learning stages"></nav>
+      <div class="stage-head">
+        <div><h3 id="stage-title"></h3><p id="stage-text"></p></div>
+        <div class="stage-nav"><button type="button" class="ghost" id="prev-stage">‹ Previous</button><button type="button" class="ghost" id="next-stage">Next ›</button></div>
+      </div>
+      <div id="formulas"></div>
+      <div id="stage-body">
+        <div class="toolbar" id="toolbar">
+          <label data-tool="node">node j <input type="range" id="node" min="1" step="1"><span id="node-out"></span></label>
+          <label data-tool="element">element e <input type="range" id="element" min="1" step="1"><span id="element-out"></span></label>
+          <label data-tool="mesh"><input type="checkbox" id="show-mesh" checked> mesh</label>
+          <label data-tool="nodes"><input type="checkbox" id="show-nodes" checked> nodes</label>
+          <label data-tool="parts"><input type="checkbox" id="show-parts"> basis contributions N_j T_j</label>
+          <label data-tool="norm">norm in the plots <select id="norm"><option value="l2">L²</option><option value="h1">H¹ seminorm</option><option value="max">maximum (sampled)</option></select></label>
+          <button type="button" class="ghost" id="reset-camera" data-tool="camera">Reset view</button>
+        </div>
+        <div class="chart" id="chart-a"></div>
+        <div class="probe" id="probe"></div>
+        <div class="chart" id="chart-b"></div>
+        <div id="surface" hidden></div>
+        <div class="legend" id="legend"></div>
+        <div id="details"></div>
+      </div>
+      <div class="playbar" id="playbar">
+        <button type="button" class="primary" id="play">Play</button>
+        <button type="button" class="ghost" id="step-back" aria-label="One time level back">‹</button>
+        <button type="button" class="ghost" id="step-forward" aria-label="One time level forward">›</button>
+        <button type="button" class="ghost" id="reset-time">Reset</button>
+        <input type="range" id="time" min="0" step="1" aria-label="Computed time level">
+        <span class="time" id="time-out"></span>
+        <label class="hint">speed <select id="speed"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script src="basis_core.js"></script>
+<script src="transient_core.js"></script>
+<script src="transient_data.js"></script>
+<script src="transient_error.js"></script>
+<script src="transient_ui.js"></script>
+</body>
+</html>
