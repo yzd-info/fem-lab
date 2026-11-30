@@ -8,7 +8,9 @@ check the result.**
 
 You type a linear 1D differential equation and its boundary conditions. FEM LAB solves it with the Galerkin finite
 element method (Lagrange elements P1–P4), draws the solution, the error and the convergence while you move the sliders,
-walks through the construction step by step, and writes the full mathematical solution sheet.
+walks through the construction step by step, and writes the full mathematical solution sheet. A separate page treats the
+[time-dependent heat equation](#time-dependent-heat-equation): from the spatial system to the computed evolution and its
+error.
 
 Open source · runs on your machine · no framework, no build step
 
@@ -28,7 +30,8 @@ $p = 3$ (frames captured from the running application):
 
 [Purpose](#purpose) · [What you can explore](#what-you-can-explore) · [Learning objectives](#learning-objectives) ·
 [Visual walkthrough](#visual-walkthrough) · [How the mathematics is built](#how-the-mathematics-is-built) ·
-[How it works](#how-it-works) · [Supported problems](#supported-problems) · [Quick start](#quick-start) ·
+[How it works](#how-it-works) · [Supported problems](#supported-problems) ·
+[Time-dependent heat equation](#time-dependent-heat-equation) · [Quick start](#quick-start) ·
 [Worked example](#worked-example) · [Verification](#verification) · [Limitations](#limitations) ·
 [Architecture](#architecture) · [Documentation](#documentation) · [Citation](#citing-fem-lab) · [Reference](#reference) ·
 [License](#license)
@@ -271,6 +274,9 @@ flowchart TD
 
 ## Supported problems
 
+This section describes the steady solver on the main page. Time dependence is covered only by the
+[heat equation module](#time-dependent-heat-equation).
+
 One space dimension, linear, first or second order. $\alpha, \beta, \gamma, f$ are expressions in $x$ (polynomial,
 trigonometric, exponential, …). Elements are equally spaced Lagrange P1–P4 on $n = 1 \dots 64$ equal elements, with
 $N = np + 1$ nodes.
@@ -287,6 +293,50 @@ A second-order boundary value problem takes at most one condition per end (an en
 condition); an initial value problem takes $u$ and $u'$ at one end. First-order equations take exactly one condition
 $`u(x_b) = g`$ and nothing at the other end. A derivative or flux condition needs $`\alpha(x_b) \neq 0`$. Derivative and flux
 conditions are never converted into each other. **Robin conditions are not supported.**
+
+## Time-dependent heat equation
+
+A second page, <http://localhost:8000/transient.html> (also linked as **Time dependent** on the main page), solves
+
+```math
+\frac{\partial T}{\partial t} - \alpha\,\frac{\partial^2 T}{\partial x^2} = 0, \qquad 0 < x < L,
+```
+
+following Section 3.6 of Pepper & Heinrich. Galerkin discretisation in space gives M Ṫ + (K + H) T = F, which is
+advanced with the θ-method. Here α is the thermal diffusivity; in the steady solver α is the coefficient in (αu′)′.
+
+**Scope:** P1–P3, 1–64 equal elements, α constant in each element, 0 ≤ θ ≤ 1 with a constant time step, at most 20 000
+steps. At each end: prescribed temperature, convection, or insulated; boundary values may depend on t. No source term.
+It is a starting point for this one equation, not a general transient FEM solver. Some options go beyond the textbook
+(for example convection at the right end, time-dependent boundary values, P2 and P3); they are listed in
+[docs/TRANSIENT.md](docs/TRANSIENT.md).
+
+**What you can explore**
+
+| | |
+|---|---|
+| **Construction** | Eleven stages: problem, domain and conditions, mesh, basis functions, approximation, the matrices M, K and H, the θ-step, evolution, a space–time surface, stability and error. |
+| **Evolution** | Play, pause and step through the computed time levels. Nothing is interpolated in time; between nodes the curve is the finite element interpolation. |
+| **Error** | L², H¹ seminorm, sampled maximum and nodal errors; spatial and temporal convergence with observed orders. |
+| **Understanding the error** | The error split into a time part and a space part, e = e<sub>t</sub> + e<sub>s</sub>, with ‖e‖² = ‖e<sub>t</sub>‖² + ‖e<sub>s</sub>‖² + 2(e<sub>t</sub>, e<sub>s</sub>); a mesh × time step table; short notes giving possible explanations and ways to test them. |
+
+**How to read the errors.** Norms do not add: the two parts can partly cancel, so refining only Δt can even increase the
+total error. The error is called *true error* only against a closed-form solution that you enter and that passes sampled
+checks of the equation and conditions. Otherwise it is an **estimate** against a refined solution of the same solver.
+The 2 % test of that reference is an acceptance criterion, **not a guaranteed error bound**. The notes offer possible
+explanations, not a diagnosis.
+
+**Try the textbook example** (Example 3.6). Like the main page, this page starts empty.
+
+| α | L | n, p | T(x, 0) | x = 0 | ρc_p | x = L | θ | Δt, t end |
+|---|---|---|---|---|---|---|---|---|
+| `1.125e-5, 1.375e-5` | `0.1` | 2, 1 | `39.18` | convection, h `100`, T∞ `400` | `4000000` | T prescribed `39.18` | 1 | `100`, `100` |
+
+At t = 100 s the first two nodal temperatures are **62.157** and **43.086**, as in the textbook. The test suite checks
+these two values. Number fields on this page accept `e` notation; expressions in x or t do not.
+
+The error analysis runs when you press its button; heavier cases can keep the page busy for several seconds. The 3D
+space–time view loads Three.js from a CDN the first time you open that stage.
 
 ## Quick start
 
@@ -370,6 +420,14 @@ python3 tests.py
 python3 verification/run_verification.py --full
 python3 -m pip install -r verification/requirements-verify.txt
 python3 verification/run_corpus.py
+
+# time-dependent module
+node tests_transient.js
+python3 tests_transient.py
+node tests_transient_ui.js
+python3 verification/transient_skfem.py
+node tests_transient_error.js
+node tests_transient_teaching.js
 ```
 
 | Suite | Scope |
@@ -380,6 +438,14 @@ python3 verification/run_corpus.py
 | `tests.py` (231 checks) | server pipeline, solution sheet, documented example; LaTeX compilation is skipped without `pdflatex` |
 | `run_verification.py --full` | browser solver against an independent solver and analytical solutions |
 | `run_corpus.py` | 80 input-only cases through server and browser, cross-checked with scikit-fem |
+| `tests_transient.js` (84 checks) | heat solver: textbook example, analytical solutions, convergence, stability, invalid input |
+| `tests_transient.py` (24 checks) | heat solver against a second discretisation in exact rational arithmetic |
+| `tests_transient_ui.js` (54 checks) | data drawn on the time-dependent page against the solver output |
+| `transient_skfem.py` (82 checks) | heat solver against scikit-fem and SciPy, and against analytical solutions |
+| `tests_transient_error.js` (76 checks) | error norms, exact-solution checks, convergence orders |
+| `tests_transient_teaching.js` (58 checks) | error decomposition, mesh × time step exploration, interpretation notes |
+
+The drawing code of the time-dependent page has no automated browser test.
 
 GitHub Actions runs these on every pull request and every push to `main`, with Python 3.9 and 3.12.
 </details>
@@ -388,8 +454,8 @@ GitHub Actions runs these on every pull request and every push to `main`, with P
 
 | Area | Limitation |
 |---|---|
-| Problem class | 1D, linear, first or second order. No nonlinear, higher-order, coupled or time-dependent problems. |
-| Boundary conditions | No Robin conditions. |
+| Problem class | 1D, linear. The steady solver treats first and second order equations; time dependence is available only for the [heat equation](#time-dependent-heat-equation). No nonlinear, higher-order or coupled problems, and no other transient equations. |
+| Boundary conditions | The steady solver has no Robin conditions (the heat module has convection ends). |
 | Discretisation | Uniform meshes, $n \le 64$, $p \le 4$ (higher degrees would call for Gauss–Lobatto nodes). |
 | Stability | Standard Galerkin without stabilisation: it can oscillate for convection-dominated problems on coarse meshes, and gives no stability guarantee for first-order problems. The application warns in cases it can detect; it does not correct. |
 | Initial value problems | $`u'(x_0)`$ holds only weakly; stability depends on the mesh; phase error accumulates for oscillatory solutions. |
@@ -399,6 +465,9 @@ GitHub Actions runs these on every pull request and every push to `main`, with P
 | Numerical evidence | The maximum error is a sampled lower bound; integrals without a closed form are numerical and marked "≈"; diagnostic thresholds are heuristic. |
 | Verification range | Above 129 unknowns the independent re-assembly is reported as not performed and the condition number is not computed. The browser–server matrix comparison stops at 65 unknowns. The convergence study uses its own coarser meshes, not necessarily yours. |
 | Input | Scientific notation (`1e-8`) is rejected; write `10^-8`. |
+
+The other rows of this table describe the steady solver; the limits of the heat module are given in
+[its section](#time-dependent-heat-equation) and in [docs/TRANSIENT.md](docs/TRANSIENT.md).
 
 Details: [docs/MATEMATIK.md](docs/MATEMATIK.md) and [docs/DOGRULAMA.md](docs/DOGRULAMA.md).
 
@@ -412,6 +481,9 @@ Details: [docs/MATEMATIK.md](docs/MATEMATIK.md) and [docs/DOGRULAMA.md](docs/DOG
 | `server.py` | local server (Python standard library): page, solution sheet, PDF; listens on `127.0.0.1` only |
 | `fem_sheet.py` | problem definition, validation, symbolic FEM engine (SymPy), sheet formatting |
 | `fem_verify.py` | independent verification; does not call the engine |
+| `transient.html`, `transient_ui.js`, `transient3d.js` | time-dependent page: interface, figures, space–time surface |
+| `transient_core.js` | heat solver (JavaScript); uses the shape functions and parser of `index.html` |
+| `transient_data.js`, `transient_error.js`, `transient_notes.js` | figure data, error analysis, interpretation notes |
 | `verification/` | reference solver, benchmarks, regression baseline, 80-case input corpus |
 | `ornekler/` | example solution sheets (PDF) |
 
@@ -424,6 +496,7 @@ These documents cover the mathematics, the verification and the design in more d
 | [docs/MATEMATIK.md](docs/MATEMATIK.md) | problem class, boundary conditions, formulations, initial value problems, first-order compatibility, residuals, sheet structure |
 | [docs/DOGRULAMA.md](docs/DOGRULAMA.md) | reference solutions, well-posedness, analytical-solution validation, error measures, verification layer, tests |
 | [docs/MIMARI.md](docs/MIMARI.md) | files, solvers, five-layer pipeline, server endpoints, adding a method |
+| [docs/TRANSIENT.md](docs/TRANSIENT.md) | heat module: formulation, extensions, stability, error analysis, verification, limits |
 
 **Possible future directions** (not scheduled): Robin boundary conditions; a stabilised method such as SUPG, with its
 own solution sheet; degrees above 4 with Gauss–Lobatto nodes.
