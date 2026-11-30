@@ -14,10 +14,13 @@
      UZAY parçası zaman referansıyla hesaplanmış u_h ile tam çözümün ya da ince ağın farkıdır.
      Normlar TOPLANMAZ: yalnız üçgen eşitsizliği ‖toplam‖ ≤ ‖zaman‖ + ‖uzay‖ geçerlidir.
 
-   REFERANSIN DOĞRULUĞU VARSAYILMAZ, ÖLÇÜLÜR: referans, bir kaba referansla (yarı sayıda adım ya da eleman) karşılaştırılır.
-   Bu fark referans hatasının temkinli (büyük taraftan) ölçeğidir. Bir hata değeri ancak fark ≤ REFERENCE_SHARE × hata ise
-   güvenilir sayılır. Üçgen eşitsizliğinden ölçülen norm o zaman en çok %2 sapar; iki böyle noktadan bulunan hız en çok
-   log2((1+0.02)/(1−0.02)) ≈ 0.06 sapar.
+   REFERANSIN DOĞRULUĞU VARSAYILMAZ, TAHMİN EDİLİR: referans, bir kaba referansla (yarı sayıda adım ya da eleman)
+   karşılaştırılır. Bu fark referans belirsizliğinin TAHMİNİdir; referans hatası için kanıtlanmış bir üst sınır değildir.
+   Bir hata değeri ancak fark ≤ REFERENCE_SHARE × hata (%2) ise "güvenilir" işaretlenir. Bu bir KABUL ÖLÇÜTÜDÜR; ölçülen
+   hatanın gerçek hatadan en çok %2 saptığını GARANTİ ETMEZ. Gerçek referans hatası bu tahmini aşmasaydı üçgen
+   eşitsizliği norm sapmasını yaklaşık %2 ile, iki böyle noktadan bulunan hızın sapmasını yaklaşık
+   log2((1+0.02)/(1−0.02)) ≈ 0.06 ile sınırlardı; bu koşul genel olarak kanıtlanmış değildir. Referans tabanlı değerlerin
+   gerçek hatayla %2 içinde uyuştuğu yalnız tests_transient_error.js'te SINANAN durumlar için doğrulanmıştır.
 
    KUADRATÜR: iki FEM fonksiyonunun farkı, iç içe ince ağın her elemanında polinomdur (≤ 6. derece) → 5 noktalı Gauss TAM.
    Tam çözümle fark polinom değildir → 8 nokta, 12 noktayla farkı raporlanır. "Maksimum" hata örneklerden alınır: ALT tahmin.

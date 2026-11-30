@@ -99,7 +99,7 @@ for (const p of [1, 2, 3]) {
 }
 {
   const coarse = E.spatialStudy(problem({ p: 3 }), null);
-  check('P3, referanssız tam çözüm: en ince ağda referans yetersiz olduğunda nokta "reference" işaretlenir ve hıza katılmaz',
+  check('P3, tam çözüm verilmeden (ince referansla karşılaştırma): en ince ağda referans yetersiz olduğunda nokta "reference" işaretlenir ve hıza katılmaz',
     coarse.points.at(-1).status.l2 === 'reference' && coarse.norms.l2.rates.at(-1) === null);
   const pw = problem({ n: 2, p: 1, alpha: [1, 3], T0: (x) => Math.sin(Math.PI * x) });
   const s = E.spatialStudy(pw, null);
