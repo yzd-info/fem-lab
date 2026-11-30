@@ -63,6 +63,13 @@ h1, h2, h3, h4 { margin: 0; text-wrap: balance; font-weight: 600; }
 /* Zamana bağlı modüle (ayrı sayfa) tek bağlantı; yalnız sunucu üzerinden açılır. */
 .module-link { margin-left: auto; font: 12px var(--font-mono); padding: 6px 12px; border: 1px solid var(--axis); border-radius: 999px; color: var(--ink-2); text-decoration: none; white-space: nowrap; }
 .module-link:hover { color: var(--ink); border-color: var(--ink-2); }
+/* Dar ekranda bağlantı üst satıra sığmaz (sayfayı genişletip tema düğmesini ekran dışına itiyordu): ikinci satıra iner;
+   logo ve tema düğmesi ilk satırda kalır. */
+@media (max-width: 560px) {
+  .top-row { flex-wrap: wrap; }
+  .top-row .brand { flex: 1 1 0; }
+  .module-link { order: 1; flex-basis: 100%; margin-left: 0; text-align: center; }
+}
 /* Görünüm seçici (Auto / Light / Dark): logoyla aynı çizgi dili, yalnız siyah-beyaz; seçili düğme ters renk. Auto sistemi izler. */
 .theme { display: inline-flex; flex: none; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); }
 .theme button { width: 30px; height: 30px; padding: 0; border: 0; border-radius: 999px; background: transparent; color: var(--muted); display: grid; place-items: center; cursor: pointer; }
