@@ -25,7 +25,7 @@
    KUADRATÜR: iki FEM fonksiyonunun farkı, iç içe ince ağın her elemanında polinomdur (≤ 6. derece) → 5 noktalı Gauss TAM.
    Tam çözümle fark polinom değildir → 8 nokta, 12 noktayla farkı raporlanır. "Maksimum" hata örneklerden alınır: ALT tahmin.
    BÖLÜM HARİTASI: 1. sabitler · 2. iki değişkenli ifade · 3. tam çözümün denetimi · 4. normlar · 5. referanslar ·
-   6. hız · 7. tek koşunun hata özeti · 8. uzay çalışması · 9. zaman çalışması
+   6. hız · 7. tek koşunun hata özeti · 8. uzay çalışması · 9. zaman çalışması · 10. hata ayrışımı (Faz 5)
    ===================================================================== */
 (function (root) {
 'use strict';
@@ -275,6 +275,7 @@ function transientError(core, solver) {
     let semi = null;
     if (factor >= 4) {
       semi = timeReference(pb, steps * factor);
+      out.fields = { mesh, computed: T, semi: last(semi) };     // Faz 5: ayrışım ve eğriler bu düğüm değerlerinden
       const coarse = timeReference(pb, steps * factor / 2);
       const errors = errorBetween(mesh, T, mesh, last(semi));
       const uncertainty = errorBetween(mesh, last(semi), mesh, last(coarse));
@@ -289,6 +290,11 @@ function transientError(core, solver) {
       const fine = timeReference(remesh(pb, nRef, REFERENCE_DEGREE), steps * factor);
       const half = timeReference(remesh(pb, nRef / 2, REFERENCE_DEGREE), steps * factor);
       fineMesh = { fine, n: nRef, uncertainty: errorBetween(half.mesh, last(half), fine.mesh, last(fine)) };
+    }
+
+    if (out.fields) {
+      if (exact) out.fields.exact = exact;
+      else if (fineMesh) out.fields.fine = { mesh: fineMesh.fine.mesh, T: last(fineMesh.fine) };
     }
 
     if (exact) {
@@ -403,7 +409,138 @@ function transientError(core, solver) {
     return { ...out, available: true, referenceSteps: base * TIME_REFERENCE, norms: summarize(out.points) };
   }
 
-  return { timeExpression, verifyExact, errorExact, errorBetween, remesh, runError, spatialStudy, temporalStudy, summarize, theoryNotes,
+  /* ---------- 10. HATA AYRIŞIMI (Faz 5) ----------
+     Fonksiyonlar için TAM cebirsel özdeşlik:   e = e_t + e_s,   e_t = u_hΔt − ũ_h,   e_s = ũ_h − (u ya da w)
+     (ũ_h: aynı ağın zaman referansı; "zaman/uzay" OKUMASI ũ_h ≈ u_h varsayımına dayanır; ayrışım tek seçenek değildir).
+     L² ve H¹ yarı normu bir iç çarpımdan geldiği için:   ‖e‖² = ‖e_t‖² + ‖e_s‖² + 2 (e_t, e_s).
+     Normlar toplanmaz; çapraz terim negatifse parçalar kısmen birbirini götürür. Maksimum normda böyle bir özdeşlik yoktur. */
+
+  /* Üç hata fonksiyonunun bir noktadaki değeri ve türevi. Toplam, parçalar toplanarak DEĞİL doğrudan "hesaplanan − hedef"
+     olarak kurulur; özdeşlik testi bu yüzden boş değildir. Dönüş: integrasyon ağı, kuralı ve parça fonksiyonu. */
+  function errorParts(fields, t) {
+    const { mesh, computed, semi } = fields;
+    const combine = (a, b, c) => ({
+      total: { value: a.value - c.value, slope: a.slope - c.slope },
+      time: { value: a.value - b.value, slope: a.slope - b.slope },
+      space: { value: b.value - c.value, slope: b.slope - c.slope }
+    });
+    if (fields.exact) {
+      const u = fields.exact.at(t), d = slopeStep(mesh.L);
+      return { quad: mesh, rule: EXACT_RULE, at: (e, xi, x) => combine(local(mesh, computed, e, xi), local(mesh, semi, e, xi),
+        { value: finite(u(x), 'The exact solution'), slope: d1(u, x, d) }) };
+    }
+    if (!fields.fine) return null;
+    const fine = fields.fine, ratio = fine.mesh.n / mesh.n;
+    return { quad: fine.mesh, rule: FEM_RULE, at: (e, xi) => {
+      const k = Math.floor(e / ratio), eta = -1 + 2 * ((e - k * ratio) + (1 + xi) / 2) / ratio;
+      return combine(local(mesh, computed, k, eta), local(mesh, semi, k, eta), local(fine.mesh, fine.T, e, xi));
+    } };
+  }
+
+  /* ‖e‖², ‖e_t‖², ‖e_s‖² ve (e_t, e_s) AYRI AYRI integre edilir; çapraz terim diğer üç normdan TÜRETİLMEZ.
+     residual: özdeşliğin ‖e_t‖² + ‖e_s‖²'ye göre bağıl açığı (yalnız yuvarlama beklenir). */
+  function decompose(fields, t) {
+    const parts = errorParts(fields, t);
+    if (!parts) return null;
+    const sum = { l2: [0, 0, 0, 0], h1: [0, 0, 0, 0] }, mesh = parts.quad;
+    for (let e = 0; e < mesh.n; e++) parts.rule.points.forEach((xi, q) => {
+      const v = parts.at(e, xi, (e + (1 + xi) / 2) * mesh.h), w = parts.rule.weights[q] * mesh.h / 2;
+      for (const [norm, key] of [['l2', 'value'], ['h1', 'slope']]) {
+        sum[norm][0] += w * v.total[key] ** 2;
+        sum[norm][1] += w * v.time[key] ** 2;
+        sum[norm][2] += w * v.space[key] ** 2;
+        sum[norm][3] += w * v.time[key] * v.space[key];
+      }
+    });
+    const pack = ([total2, time2, space2, inner]) => ({
+      total2, time2, space2, cross: 2 * inner,
+      cosine: time2 > 0 && space2 > 0 ? inner / Math.sqrt(time2 * space2) : null,
+      residual: time2 + space2 > 0 ? Math.abs(total2 - (time2 + space2 + 2 * inner)) / (time2 + space2) : 0
+    });
+    return { l2: pack(sum.l2), h1: pack(sum.h1) };
+  }
+
+  /* x boyunca üç hata eğrisi, eleman eleman (düğümlerde türev kırılabilir). Yalnız FEM tabanı ve hedef fonksiyon. */
+  function errorProfile(fields, t, perElement = 21) {
+    const parts = errorParts(fields, t);
+    if (!parts) return null;
+    const mesh = parts.quad, count = Math.max(3, Math.min(perElement, Math.ceil(640 / mesh.n) + 1));
+    return Array.from({ length: mesh.n }, (_, e) => {
+      const segment = { x: [], total: [], time: [], space: [] };
+      for (let s = 0; s < count; s++) {
+        const xi = -1 + 2 * s / (count - 1), x = (e + (1 + xi) / 2) * mesh.h, v = parts.at(e, xi, x);
+        segment.x.push(x);
+        for (const key of ['total', 'time', 'space']) segment[key].push(v[key].value);
+      }
+      return segment;
+    });
+  }
+
+  /* Ayrışım ne zaman GÖSTERİLİR: üç parça da var ve hepsi kabul ölçütünden geçmişse. Güvenilmeyen bir parçayla çizilen
+     eğri ya da özdeşlik, kullanıcıya olmayan bir bilgi veriyormuş gibi görünürdü; neden yazılır. */
+  function splitStatus(run, norm) {
+    if (!run.fields || !run.time) return { show: false, reason: 'There is no time reference for this run, so the error cannot be split.' };
+    if (!run.total || !run.space) return { show: false, reason: 'There is no target for the spatial part (no exact solution and no refined reference).' };
+    const bad = ['total', 'time', 'space'].filter((k) => run[k].status[norm] !== 'ok');
+    if (!bad.length) return { show: true, reason: '' };
+    const why = bad.map((k) => `the ${k} part is ${run[k].status[norm] === 'rounding' ? 'at rounding level' : 'flagged † (estimated reference uncertainty above 2 %)'}`);
+    return { show: false, reason: `Not shown: ${why.join('; ')}.` };
+  }
+
+  /* ---------- 11. AĞ × Δt KEŞFİ VE İKİ NOKTALI MERTEBE (Faz 5) ----------
+     Her ağda aynı Δt düzeyleri. Her hücrenin toplam hatası; her AĞIN uzay parçası (Δt'den bağımsız, ũ_h − hedef) ve her
+     hücrenin zaman parçası. Ters üçgen eşitsizliği her hücrede iki yönü de verir: | ‖e‖ − ‖e_s‖ | ≤ ‖e_t‖ ve
+     | ‖e‖ − ‖e_t‖ | ≤ ‖e_s‖. Bu yüzden bir yönde inceltince toplam, ÖTEKİ parçaya yaklaşır (tekdüze olması gerekmez).
+     Güvenilirlik ölçütü Faz 4 ile aynıdır. Maliyet için en çok 16 elemanlı ağlar. */
+  function gridStudy(pb, exact) {
+    const meshes = studyMeshes(pb, !!exact).filter((n) => n <= 16), room = Math.floor(MAX_STEPS / TIME_REFERENCE);
+    const base = Math.min(stepsOf(pb), room), levels = Array.from({ length: TIME_LEVELS }, (_, k) => base * 2 ** k);
+    const out = { kind: exact ? 'exact' : 'reference', available: false, meshes, levels, rows: [], applicability: theoryNotes(pb), notes: [] };
+    if (meshes.length < 2) {
+      out.reason = `The exploration needs at least two meshes of at most 16 elements (piecewise α on ${pb.n} elements leaves fewer).`;
+      return out;
+    }
+    if (stepsOf(pb) > room) out.notes.push(`Your run uses ${stepsOf(pb)} steps; the exploration starts from ${room} steps so that its references stay within ${MAX_STEPS} steps.`);
+    const referenceSteps = base * TIME_REFERENCE;
+    let fine = null, fineUncertainty = null;
+    if (!exact) {
+      const finest = meshes[meshes.length - 1], nRef = finest * Math.floor(MAX_ELEMENTS / finest);
+      fine = timeReference(remesh(pb, nRef, REFERENCE_DEGREE), referenceSteps);
+      const half = timeReference(remesh(pb, nRef / 2, REFERENCE_DEGREE), referenceSteps);
+      fineUncertainty = errorBetween(half.mesh, last(half), fine.mesh, last(fine));
+      out.reference = { n: nRef, p: REFERENCE_DEGREE, steps: referenceSteps };
+    }
+    for (const n of meshes) {
+      const mesh = remesh(pb, n), semi = timeReference(mesh, referenceSteps), coarser = timeReference(mesh, referenceSteps / 2);
+      const timeUncertainty = errorBetween(semi.mesh, last(semi), semi.mesh, last(coarser)), floor = floors(scaleOf(semi), semi.mesh.h);
+      const measure = (values) => (exact ? errorExact(semi.mesh, values, exact, pb.tEnd) : errorBetween(semi.mesh, values, fine.mesh, last(fine)));
+      const entry = (errors, uncertainty) => ({ errors, uncertainty, status: judgeAll(errors, uncertainty, floor) });
+      /* Tam çözümle toplam hatada sayısal referans yoktur (yalnız H¹'de sayısal türev belirsizliği). */
+      const against = (errors, withTime) => entry(errors, Object.fromEntries(KEYS.map((k) => [k, exact
+        ? (withTime ? timeUncertainty[k] : 0) + (k === 'h1' ? errors.derivative : 0) : fineUncertainty[k] + timeUncertainty[k]])));
+      const limit = solver.stability(semi, pb.theta);
+      const cells = levels.map((steps) => {
+        const dt = pb.tEnd / steps, cell = { steps, dt, stiffness: dt * limit.lambdaMax };
+        if (dt > limit.dtCritical) return { ...cell, unstable: true, total: null, time: null };
+        const r = march(mesh, steps);
+        return { ...cell, total: against(measure(last(r)), false), time: entry(errorBetween(r.mesh, last(r), semi.mesh, last(semi)), timeUncertainty) };
+      });
+      out.rows.push({ n, h: semi.mesh.h, space: against(measure(last(semi)), true), cells });
+    }
+    return { ...out, available: true, referenceSteps };
+  }
+
+  /* Kullanıcının seçtiği iki noktadan gözlenen mertebe. Güvenilmeyen noktadan mertebe üretilmez; neden döner. */
+  function pairRate(points, i, j, norm) {
+    const a = points[i], b = points[j];
+    if (!a || !b || i === j || a.size === b.size) return { rate: null, reason: 'Choose two different levels.' };
+    if (a.status?.[norm] !== 'ok' || b.status?.[norm] !== 'ok') return { rate: null, reason: 'A chosen value did not pass the acceptance criterion or is at rounding level.' };
+    const [coarse, fine] = a.size > b.size ? [a, b] : [b, a];
+    return { rate: Math.log(coarse.errors[norm] / fine.errors[norm]) / Math.log(coarse.size / fine.size),
+      coarse: { size: coarse.size, error: coarse.errors[norm] }, fine: { size: fine.size, error: fine.errors[norm] } };
+  }
+
+  return { gridStudy, pairRate, decompose, errorProfile, splitStatus, timeExpression, verifyExact, errorExact, errorBetween, remesh, runError, spatialStudy, temporalStudy, summarize, theoryNotes,
     REFERENCE_SHARE, ROUNDING };
 }
 

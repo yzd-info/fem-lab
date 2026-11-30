@@ -89,6 +89,18 @@ main { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 #details h4 { font-size: 14px; margin-top: 18px; }
 #details .read { font-size: 13.5px; color: var(--ink-2); margin: 6px 0 0; max-width: 80ch; }
 #details ul.read { padding-left: 18px; }
+#details p.toolbar { margin: 8px 0 0; }
+.note { border: 1px solid var(--border); border-left: 3px solid var(--c-mesh); border-radius: 6px; padding: 8px 12px; margin-top: 8px; font-size: 13.5px; max-width: 86ch; }
+.note p { margin: 0; }
+.note dt { font: 11px var(--font-mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin-top: 6px; }
+.note dd { margin: 2px 0 0; color: var(--ink-2); }
+.note ul { margin: 0; padding-left: 18px; }
+.grid-table button.cell { font: 12px var(--font-mono); background: transparent; color: var(--ink); border: 1px solid transparent; padding: 2px 6px; width: 100%; text-align: right; }
+.grid-table button.cell:hover { border-color: var(--axis); }
+.grid-table button.cell[aria-pressed="true"] { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+.explain { margin-top: 10px; border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; font-size: 13.5px; color: var(--ink-2); }
+.explain summary { cursor: pointer; color: var(--ink); font-weight: 500; }
+.explain p { margin: 8px 0 0; max-width: 80ch; }
 .chart svg { display: block; width: 100%; }
 .chart text { fill: var(--muted); font: 11px var(--font-mono); }
 .chart .title { fill: var(--ink-2); }
@@ -240,6 +252,7 @@ table.plain td:first-child { text-align: left; color: var(--ink-2); }
 <script src="transient_core.js"></script>
 <script src="transient_data.js"></script>
 <script src="transient_error.js"></script>
+<script src="transient_notes.js"></script>
 <script src="transient_ui.js"></script>
 </body>
 </html>

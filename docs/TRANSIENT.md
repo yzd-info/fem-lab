@@ -168,6 +168,36 @@ checked.
 | piecewise α with too few admissible meshes | no spatial study |
 | exact solution inside the finite element space | errors at rounding level, no rate |
 
+## Teaching layer in the error stage
+
+Nothing here is a new numerical method; the solver is only run again. Additions to the error stage:
+
+| Section | Content | Mathematics |
+|---|---|---|
+| Where does the error come from? | total, time and space error as functions of x; table of squared norms with the cross term | e = e_t + e_s, ‖e‖² = ‖e_t‖² + ‖e_s‖² + 2 (e_t, e_s) |
+| Rate explorer | observed order between any two accepted levels of either study | r = ln(e₁/e₂)/ln(s₁/s₂) |
+| Refine one thing at a time | total error on meshes of 2–16 elements × 3 time steps, with the time part of each cell and the space part of each mesh | \| ‖e‖ − ‖e_s‖ \| ≤ ‖e_t‖ and \| ‖e‖ − ‖e_t‖ \| ≤ ‖e_s‖ |
+| Reading these results | notes as *observation / possible explanations / how to test* (`transient_notes.js`) | — |
+| How reference-based estimates work, Try it | short explanation and three suggested experiments | see *How reference accuracy is judged* |
+
+**Decomposition.** e_t = u_hΔt − ũ_h and e_s = ũ_h − u (or ũ_h − w), where ũ_h is the time-refined solution on the same
+mesh. The identity for the functions is exact for any ũ_h; reading the parts as time and space error assumes
+ũ_h ≈ u_h. The split is a choice: separating the error at fixed Δt first would give other parts. The norm identity holds
+for L² and the H¹ seminorm, which come from inner products, not for the maximum norm. The total, each part and the
+inner product (e_t, e_s) are integrated separately; the cross term is not obtained from the three norms. The section is
+shown only when all three parts exist and pass the reference criterion; otherwise the page states why. With a numerical
+reference all three are estimates.
+
+**Exploration.** Rows share a mesh, columns a Δt (your Δt, halved twice, starting from at most 312 steps). Every value is
+judged by the same acceptance criterion; unstable cells (θ < ½) get no error. Along a row the total approaches the space
+part of that mesh as the time part becomes small, not necessarily monotonically.
+
+**Notes.** A note is triggered only by something already in the report: a rejected exact solution, disagreeing data, an
+unstable step, flagged or rounding-level values, no or unsettled observed order, an observed order more than 0.2 from
+the theoretical one, or a negative cross term. The 0.2 and the 0.1 for "settled" are **display heuristics**, not tests
+of correctness. Stiffness is offered as a possible explanation only for θ = ½ with Δt·λ_max > 1. The absence of notes
+does not show that a solution is correct.
+
 ## Stability
 
 For this linear problem with constant coefficients, symmetric positive definite M and symmetric positive
@@ -222,12 +252,21 @@ python3 verification/transient_skfem.py
 node tests_transient_error.js
 ```
 
+```bash
+node tests_transient_teaching.js
+```
+
 `verification/transient_skfem.py` needs the verification-only packages (`python3 -m pip install -r verification/requirements-verify.txt`:
 scikit-fem 11.0.0, with NumPy and SciPy). The application does not need them. The script fails, it does not skip, when
 they are missing.
 
-Each of the five commands above is a step of the CI workflow (`.github/workflows/ci.yml`), which is configured to run on
-pull requests and on pushes to `main`, with Python 3.9 and 3.12.
+Each of these commands is a step of the CI workflow (`.github/workflows/ci.yml`), which is configured to run on pull
+requests and on pushes to `main`, with Python 3.9 and 3.12.
+
+`tests_transient_teaching.js` checks the decomposition identity pointwise and the cross term with a second quadrature
+written in the test, when the decomposition is hidden, the exploration cells against single runs and the two triangle
+inequalities, two-level orders, and when each note is and is not triggered. A list of forbidden phrases guards the note
+wording; it cannot show that the explanations are right.
 
 `tests_transient_error.js` checks the norms against interpolation errors integrated by hand, the acceptance and
 rejection of exact solutions, spatial and temporal orders (also that reference-based values marked reliable agree with
@@ -300,7 +339,8 @@ passed and only the analytical layer E failed.
 | `transient_data.js` | data for the figures, no DOM: input parsing, curves, surface vertices, step system |
 | `transient.html`, `transient_ui.js` | page, UI state, SVG figures, playback |
 | `transient3d.js` | space–time surface (Three.js 0.160.0, loaded only for that stage) |
-| `transient_error.js`, `tests_transient_error.js` | error norms and convergence studies, and their tests |
+| `transient_error.js`, `tests_transient_error.js` | error norms, convergence studies, decomposition and exploration, and tests |
+| `transient_notes.js`, `tests_transient_teaching.js` | interpretation notes; tests of the teaching layer |
 | `verification/transient_ref.py` | independent reference |
 | `verification/transient_skfem.py` | verification against scikit-fem and SciPy |
 | `tests_transient.js`, `tests_transient.py`, `tests_transient_ui.js` | tests, run in CI |
