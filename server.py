@@ -100,7 +100,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, (ROOT / self.path[1:]).read_bytes(), 'text/javascript; charset=utf-8')
         elif self.path == '/transient.html':                                    # Time Dependent modülünün sayfası (statik çözücüden ayrı)
             self.send(200, (ROOT / 'transient.html').read_bytes(), 'text/html; charset=utf-8')
-        elif self.path in ('/transient_core.js', '/transient_data.js', '/transient_ui.js', '/transient3d.js'):   # aynı kural: sabit beyaz liste
+        elif self.path in ('/transient_core.js', '/transient_data.js', '/transient_error.js', '/transient_ui.js', '/transient3d.js'):   # aynı kural: sabit beyaz liste
             self.send(200, (ROOT / self.path[1:]).read_bytes(), 'text/javascript; charset=utf-8')
         else:
             self.send(404, {'error': 'not found'})

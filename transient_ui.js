@@ -2,7 +2,8 @@
    transient_ui.js — Time Dependent sayfasının EKRAN katmanı: tek durum nesnesi, aşamalar, SVG grafikleri, oynatma.
    Hesap yapmaz: bütün sayılar transient_data.js'ten (o da çözücüden) gelir. Her kontrol yalnız `state`'i değiştirir ve
    render() çağırır (statik sayfadaki kuralın aynısı).
-   BÖLÜM HARİTASI: 1. durum ve yardımcılar · 2. SVG grafiği · 3. aşamalar · 4. çizim döngüsü · 5. oynatma ve olaylar
+   BÖLÜM HARİTASI: 1. durum ve yardımcılar · 2. SVG grafiği · 3. aşamalar (3b. hata ve yakınsama) · 4. çizim döngüsü ·
+   5. oynatma ve olaylar
    ===================================================================== */
 (function () {
 'use strict';
@@ -12,7 +13,8 @@ const $ = (id) => document.getElementById(id);
 const TICK_MS = 80;                       // 1× hızda iki kare arası; hız yalnız bunu değiştirir, kareleri değil
 const state = {
   data: null, version: 0, stale: false, stage: 0, k: 0, playing: false, speed: 1, node: 1, element: 1,
-  showMesh: true, showNodes: true, showParts: false, theme: 'auto'
+  showMesh: true, showNodes: true, showParts: false, theme: 'auto',
+  exactText: '', report: null, reportBusy: false, norm: 'l2'
 };
 try { const t = localStorage.getItem('fem-theme'); if (t === 'light' || t === 'dark') state.theme = t; } catch (e) { /* depolama kapalı olabilir */ }
 
@@ -26,9 +28,9 @@ async function loadLibraries() {
   const response = await fetch('/index.html');
   if (!response.ok) throw new Error('index.html could not be loaded');
   const block = (await response.text()).split('/*CORE-START*/')[1].split('/*CORE-END*/')[0];
-  const core = new Function(block + '; return { shapeFunctions, shapeDerivatives, gaussLegendre, solveLinear, luSolve, parseExpression };')();
+  const core = new Function(block + '; return { shapeFunctions, shapeDerivatives, gaussLegendre, solveLinear, luSolve, parseExpression, CONSTANTS };')();
   const solver = window.transientHeat(core);
-  return { data: window.transientData(core, solver, window.femExtension(core)) };
+  return { data: window.transientData(core, solver, window.femExtension(core)), error: window.transientError(core, solver) };
 }
 
 const fmt = (v) => {
@@ -61,8 +63,10 @@ function chart(host, cfg) {
   const X = (v) => m.l + (v - x0) / (x1 - x0) * (W - m.l - m.r), Y = (v) => H - m.b - (v - y0) / (y1 - y0) * (H - m.t - m.b);
   let s = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="${esc(cfg.title || cfg.yLabel || 'chart')}">`;
   if (!cfg.noAxes) {
-    for (const v of ticks(y0, y1)) s += `<line class="grid" x1="${m.l}" x2="${W - m.r}" y1="${Y(v)}" y2="${Y(v)}"/><text x="${m.l - 7}" y="${Y(v) + 4}" text-anchor="end">${fmt(v)}</text>`;
-    for (const v of ticks(x0, x1, W < 500 ? 4 : 7)) s += `<text x="${X(v)}" y="${H - m.b + 16}" text-anchor="middle">${fmt(v)}</text>`;
+    const yTicks = cfg.yTicks || ticks(y0, y1).map((v) => ({ v, label: fmt(v) }));
+    const xTicks = cfg.xTicks || ticks(x0, x1, W < 500 ? 4 : 7).map((v) => ({ v, label: fmt(v) }));
+    for (const q of yTicks) s += `<line class="grid" x1="${m.l}" x2="${W - m.r}" y1="${Y(q.v)}" y2="${Y(q.v)}"/><text x="${m.l - 7}" y="${Y(q.v) + 4}" text-anchor="end">${q.label}</text>`;
+    for (const q of xTicks) s += `<text x="${X(q.v)}" y="${H - m.b + 16}" text-anchor="middle">${q.label}</text>`;
     s += `<line class="axis" x1="${m.l}" x2="${W - m.r}" y1="${H - m.b}" y2="${H - m.b}"/><line class="axis" x1="${m.l}" x2="${m.l}" y1="${m.t}" y2="${H - m.b}"/>`;
     s += `<text class="title" x="${W - m.r}" y="${H - 6}" text-anchor="end">${esc(cfg.xLabel || '')}</text><text class="title" x="6" y="13">${esc(cfg.yLabel || '')}</text>`;
   }
@@ -231,7 +235,7 @@ const STAGES = [
     draw(d) { drawSurface(d); } },
 
   { id: 'analysis', name: 'Analysis', title: 'Behaviour and diagnostics', time: true, tools: ['node'],
-    text: 'No reference solution is attached to this run, so no error is reported. The quantities below describe the computed solution and the stability of the time scheme for this mesh.',
+    text: 'The quantities below describe the computed solution and the stability of the time scheme for this mesh. Accuracy is measured separately in the Error stage.',
     formulas: () => [],
     draw(d) {
       const extrema = lib.data.nodalExtrema(d), all = extrema.flatMap((q) => [q.min, q.max]);
@@ -248,7 +252,12 @@ const STAGES = [
         <tr><td>Δt used</td><td>${fmt(d.pb.dt)}</td></tr><tr><td>linear stability</td><td>${verdict}</td></tr></table></div>
         <p class="hint">Stability is not accuracy: it does not exclude oscillations (for example θ = 1/2 with a large Δt, or a very small Δt with the consistent mass matrix), and it says nothing about the discretization error.</p>
         ${d.result.warnings.length ? `<ul class="warnings">${d.result.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}`;
-    } }
+    } },
+
+  { id: 'error', name: 'Error', title: 'Error and convergence', time: false, tools: ['norm'],
+    text: 'How accurate is the computed solution at the final time, and how fast does the error decrease when the mesh or the time step is refined? Errors are integrated over the elements, not only compared at the nodes.',
+    formulas: () => ['\\|e\\|_{L^2} = \\Big(\\int_0^L e^2\\,dx\\Big)^{1/2},\\qquad |e|_{H^1} = \\Big(\\int_0^L \\big(\\partial_x e\\big)^2 dx\\Big)^{1/2},\\qquad \\text{observed order } r = \\frac{\\log(e_1/e_2)}{\\log(s_1/s_2)},\\; s = h \\text{ or } \\Delta t'],
+    draw(d) { drawError(d); } }
 ];
 
 /* 3B: Three.js ve transient3d.js yalnız bu aşama ilk açıldığında yüklenir; yüklenemezse (ağ ya da WebGL yok) neden yazılır,
@@ -274,6 +283,137 @@ function drawSurface(d) {
     labels: { x: [0, d.pb.L].map(fmt), t: [0, d.times[d.steps]].map(fmt), T: [d.range.lo, d.range.hi].map(fmt) } });
   const { surf } = surfaceCache;
   $('details').innerHTML = `<p class="hint">${surf.subsampled ? `Surface rows: ${surf.levels.length} of the ${d.steps + 1} computed time levels (first and last included).` : `Surface rows: all ${surf.levels.length} computed time levels.`} The red section always shows exactly the level selected below.</p>`;
+}
+
+/* ---------- 3b. HATA VE YAKINSAMA (Faz 4) ----------
+   Bütün sayılar transient_error.js'ten gelir. Burada yalnız adlandırma ve gösterim vardır; "gerçek hata" sözü yalnız tür
+   'exact' iken kullanılır. Güvenilir olmayan değerler sayı gibi sunulmaz: işaretlenir ve grafiğe konmaz. */
+const NORM_NAMES = { l2: 'L² norm', h1: 'H¹ seminorm', max: 'maximum (sampled)' };
+const sci = (v) => (v === 0 ? '0' : v.toExponential(2));
+const FLAG = { rounding: '<sup title="at rounding level">r</sup>', reference: '<sup title="reference not accurate enough for this value">†</sup>', ok: '' };
+const cell = (part, key) => (part ? `${part.status[key] === 'rounding' ? `≲ ${sci(part.errors[key])}` : sci(part.errors[key])}${FLAG[part.status[key]]}` : '—');
+const rateText = (r) => (r === null || r === undefined ? '—' : r.toFixed(2));
+/* Logaritmik eksen: değerler log10 olarak çizilir, etiketler 10^k ya da gerçek değerlerdir. Pozitif olmayan nokta çizilmez. */
+const decades = (lo, hi) => {
+  const out = [], step = Math.max(1, Math.ceil((hi - lo) / 6)), mantissas = hi - lo < 2.5 ? [1, 2, 5] : [1];
+  for (let k = Math.floor(lo); k <= Math.floor(hi); k += step) for (const m of mantissas) {
+    const v = k + Math.log10(m);
+    if (v >= lo && v <= hi) out.push({ v, label: `${m}e${k}` });
+  }
+  return out;
+};
+function logRange(values) {
+  let lo = Math.min(...values), hi = Math.max(...values);
+  if (hi - lo < 1) { const c = (hi + lo) / 2; lo = c - 0.6; hi = c + 0.6; }
+  return [lo - 0.15, hi + 0.15];
+}
+function convergenceChart(host, study, key, xName, title) {
+  const good = study.available ? study.points.filter((q) => q.status?.[key] === 'ok') : [];
+  if (good.length < 2) { chart(host, null); return; }
+  const pts = good.map((q) => [Math.log10(q.size), Math.log10(q.errors[key])]);
+  const order = study.theory[key], [ax, ay] = pts[pts.length - 1], first = pts[0][0];
+  const guide = [[ax, ay], [first, ay + order * (first - ax)]];
+  const xs = pts.map((q) => q[0]), ys = [...pts.map((q) => q[1]), guide[1][1]];
+  const span = Math.max(...xs) - Math.min(...xs);
+  chart(host, {
+    height: 250, x: [Math.min(...xs) - 0.08 * span, Math.max(...xs) + 0.08 * span], y: logRange(ys), yLabel: `${title}: ${NORM_NAMES[key]} (log)`, xLabel: `${xName} (log)`,
+    xTicks: good.map((q, i) => ({ v: pts[i][0], label: fmt(q.size) })), yTicks: decades(...logRange(ys)),
+    lines: [...(study.applicability.applicable ? [{ pts: guide, color: 'var(--c-mesh)', width: 1.4, dash: '6 4' }] : []), { pts, color: 'var(--c-fem)', width: 2.2 }],
+    dots: good.map((q, i) => ({ x: pts[i][0], y: pts[i][1], color: 'var(--c-fem)', title: `${xName} = ${fmt(q.size)}: ${sci(q.errors[key])}` }))
+  });
+}
+function historyErrorChart(host, run, key) {
+  const pts = (run.history || []).filter((q) => q[key] > run.floor[key]).map((q) => [q.t, Math.log10(q[key])]);
+  if (pts.length < 2) { chart(host, null); return; }
+  const range = logRange(pts.map((q) => q[1]));
+  chart(host, { height: 220, x: [0, run.t], y: range, yTicks: decades(...range), xLabel: 't',
+    yLabel: `${run.kind === 'exact' ? 'error against the exact solution' : 'estimated error (against refined reference)'}, ${NORM_NAMES[key]} (log)`,
+    lines: [{ pts, color: 'var(--c-fem)', width: 2 }] });
+}
+/* Gözlenen hızın düz yazısı: kuramsal hız yalnız koşullar denetlenebildiği ölçüde karşılaştırılır; "uyuyor" diye hüküm
+   verilmez, sayı ve koşullar yan yana yazılır. */
+function reading(study, key, what) {
+  const n = study.norms[key], theory = study.theory[key];
+  if (!study.applicability.applicable) return `${what}: ${n.observed === null ? 'no rate can be computed' : `last observed rate ${n.observed.toFixed(2)}`}. No theoretical order is claimed here: ${study.applicability.notes.join(' ')} The solution is then not smooth at t = 0.`;
+  if (n.observed === null) return `${what}: no observed rate. Too few values are above rounding level and backed by an accurate enough reference.`;
+  return `${what}: last observed rate ${n.observed.toFixed(2)}; theory for a smooth solution gives ${theory}. ${n.settled ? 'The last two rates agree to within 0.1.' : 'The rates have not settled (or fewer than two are available), so the study may not yet be in the asymptotic range.'}`;
+}
+function convergenceTable(study, key, sizeName, countName, countOf) {
+  const rates = study.norms[key].rates, extra = study.points.some((q) => q.total);
+  return `<div class="table-wrap"><table class="plain"><tr><th>${countName}</th><th>${sizeName}</th><th>${key === 'h1' ? 'H¹ error' : key === 'l2' ? 'L² error' : 'max error'}</th><th>observed rate</th>${study.points[0].stiffness !== undefined ? '<th>Δt·λ_max</th>' : ''}${extra ? '<th>total error vs exact</th>' : ''}</tr>${study.points.map((q, i) =>
+    `<tr><td>${countOf(q)}</td><td>${fmt(q.size)}</td><td>${q.unstable ? 'unstable Δt' : cell(q, key)}</td><td>${i ? rateText(rates[i - 1]) : ''}</td>${q.stiffness !== undefined ? `<td>${fmt(q.stiffness)}</td>` : ''}${extra ? `<td>${q.total ? sci(q.total[key]) : '—'}</td>` : ''}</tr>`).join('')}</table></div>`;
+}
+function reportHtml(d) {
+  const r = state.report, key = state.norm;
+  if (r.failure) return `<p class="error">${esc(r.failure)}</p>`;
+  const { run, space, time, check } = r, exact = run.kind === 'exact';
+  let s = '';
+  if (r.exactProblem) s += `<div class="banner estimate"><strong>Your exact solution was not used:</strong> ${esc(r.exactProblem)} The results below are estimates against numerical references.</div>`;
+  s += exact
+    ? `<div class="banner"><strong>True error against your exact solution.</strong> It passed the checks below at sample points; this is numerical evidence, not a proof.</div>
+       <div class="table-wrap"><table class="plain"><tr><th>check</th><th>largest sampled mismatch</th><th>allowed (from numerical precision)</th></tr>${check.checks.map((c) => `<tr><td>${esc(c.name)}</td><td>${sci(c.measured)}</td><td>${sci(c.limit)}</td></tr>`).join('')}</table></div>`
+    : `<div class="banner estimate"><strong>Estimates, not true errors.</strong> Your solution is compared with a refined numerical solution of the same solver${run.reference ? ` (n = ${run.reference.n}, P${run.reference.p}, ${run.reference.steps} Crank–Nicolson steps)` : ''}. Such a comparison cannot detect a mistake shared by both, for example in the problem you entered or in the solver.</div>`;
+  s += `<h4>Your run at t = ${fmt(run.t)} (n = ${d.pb.n}, P${d.pb.p}, Δt = ${fmt(d.pb.dt)}, θ = ${fmt(d.pb.theta)})</h4>
+    <div class="table-wrap"><table class="plain"><tr><th>measure</th><th>total ${exact ? '(true error)' : '(estimate)'}</th><th>time part (estimate)</th><th>space part ${exact ? '(of the time-refined solution)' : '(estimate)'}</th></tr>
+    ${['l2', 'h1', 'max'].map((k) => `<tr><td>${NORM_NAMES[k]}</td><td>${cell(run.total, k)}</td><td>${cell(run.time, k)}</td><td>${cell(run.space, k)}</td></tr>`).join('')}
+    <tr><td>largest error at the nodes</td><td>${run.total ? sci(run.total.errors.nodal) : '—'}</td><td>${run.time ? sci(run.time.errors.nodal) : '—'}</td><td>${run.space ? sci(run.space.errors.nodal) : '—'}</td></tr></table></div>
+    <p class="hint">† the reference is not accurate enough for this value (its own uncertainty exceeds 2 % of it) · r at rounding level. Dashes mean not available.</p>
+    ${run.notes.length ? `<ul class="warnings">${run.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}
+    <div class="chart" id="err-history"></div>
+    <ul class="read">
+      <li><strong>L²</strong> measures the error of the temperature itself, integrated over the whole rod; <strong>H¹ seminorm</strong> measures the error of its gradient ∂T/∂x (the heat flux up to α). The <strong>maximum</strong> is taken over sample points, so it can be slightly below the true maximum. Nodal values are often much more accurate than the curve between them, so a small nodal error alone says little.</li>
+      <li><strong>Time part</strong>: difference from the solution on the same mesh with ${run.time ? run.time.steps : 'many'} Crank–Nicolson steps, so the spatial error cancels. <strong>Space part</strong>: what remains with that fine time stepping. The total error is the sum of the two error <em>functions</em>, not of their norms: only total ≤ time + space holds, and the two can partly cancel.</li>
+    </ul>`;
+  s += `<h4>Spatial convergence (h-refinement, P${d.pb.p})</h4>`;
+  if (!space.available) s += `<p class="read">Not available: ${esc(space.reason)}</p>`;
+  else s += `<p class="read">Time is advanced with ${space.timeSteps} Crank–Nicolson steps on every mesh, so that the time error is negligible; ${space.kind === 'exact' ? 'errors are against your exact solution.' : `values are estimates against the nested reference n = ${space.reference.n}, P${space.reference.p}.`} Your θ and Δt are not used here.</p>
+      ${convergenceTable(space, key, 'h', 'elements n', (q) => q.n)}<div class="chart" id="err-space"></div><p class="read">${esc(reading(space, key, 'Space'))}</p>`;
+  s += `<h4>Temporal convergence (Δt-refinement, θ = ${fmt(d.pb.theta)})</h4>
+    <p class="read">Mesh and θ are yours. Each value is the difference from the same mesh advanced with ${time.referenceSteps} Crank–Nicolson steps: it contains time error only, not the spatial error.${exact ? ' The last column shows the total error against your exact solution. As Δt decreases it approaches the spatial error of this mesh instead of zero; if the time and spatial errors have opposite signs, the total error can even grow while Δt is refined. That is cancellation, not a loss of accuracy of the time scheme.' : ''}</p>
+    ${time.notes.map((n) => `<p class="read">${esc(n)}</p>`).join('')}
+    ${convergenceTable(time, key, 'Δt', 'time steps', (q) => q.steps)}<div class="chart" id="err-time"></div><p class="read">${esc(reading(time, key, 'Time'))}</p>
+    <p class="hint">In the convergence plots the solid line is measured; the dashed line has the slope of the theoretical order and is drawn only when that order is claimed.</p>
+    <h4>Assumptions behind the theoretical orders</h4>
+    <ul class="read"><li>Smooth solution up to t = 0: smooth T₀ and boundary data that agree with each other. Only the agreement at the ends can be checked automatically; smoothness is your assumption.</li>
+      <li>Space (uniform meshes, jumps of α at element ends): order p + 1 in L² and maximum norm, p in the H¹ seminorm. No order is claimed for nodal errors.</li>
+      <li>Time: order 2 for θ = 1/2, order 1 otherwise, for the semi-discrete system on the fixed mesh. The order shows only when Δt is small enough; large Δt·λ_max (stiff components) can delay it, especially for θ = 1/2.</li></ul>`;
+  return s;
+}
+function drawError(d) {
+  const r = state.report;
+  if (!r) {
+    $('details').innerHTML = `<p class="read">The analysis runs the solver several more times (refined meshes and time steps) and measures the differences. ${state.exactText ? 'Your exact solution will be checked first.' : 'No exact solution was entered, so errors will be estimates against refined numerical references.'}</p>
+      <p><button type="button" class="primary" id="analyse" ${state.reportBusy || state.stale ? 'disabled' : ''}>${state.reportBusy ? 'Computing…' : 'Run error analysis'}</button></p>`;
+    return;
+  }
+  $('details').innerHTML = reportHtml(d);
+  if (r.failure) return;
+  historyErrorChart($('err-history'), r.run, state.norm);
+  if ($('err-space')) convergenceChart($('err-space'), r.space, state.norm, 'h', 'spatial study');
+  convergenceChart($('err-time'), r.time, state.norm, 'Δt', 'time study');
+}
+/* Analiz istekle çalışır (birkaç saniye sürebilir). Tam çözüm denetimden geçmezse KULLANILMAZ ve bu açıkça yazılır. */
+function analyse() {
+  const d = state.data, version = state.version;
+  state.reportBusy = true;
+  render();
+  setTimeout(() => {
+    let report;
+    try {
+      let exact = null, check = null, exactProblem = '';
+      if (state.exactText) {
+        try {
+          const candidate = lib.error.timeExpression(state.exactText);
+          check = lib.error.verifyExact(d.pb, candidate, d.times[d.steps]);
+          if (check.ok) exact = candidate; else exactProblem = check.reason;
+        } catch (e) { exactProblem = e.message; }
+      }
+      report = { check, exactProblem, run: lib.error.runError(d.pb, d.result, exact), space: lib.error.spatialStudy(d.pb, exact), time: lib.error.temporalStudy(d.pb, exact) };
+    } catch (e) { report = { failure: `The error analysis failed: ${e.message}` }; }
+    state.reportBusy = false;
+    if (state.version === version) state.report = report;
+    render();
+  }, 30);
 }
 
 /* ---------- 4. ÇİZİM DÖNGÜSÜ ---------- */
@@ -367,6 +507,7 @@ function run(event) {
       if (!lib) throw new Error('The solver files have not loaded yet. Open this page through server.py.');
       const data = lib.data.simulate(readForm());
       const first = !state.data;
+      Object.assign(state, { exactText: $('f-exact').value.trim(), report: null, reportBusy: false });
       Object.assign(state, { data, version: state.version + 1, stale: false, k: 0, node: Math.min(data.mesh.count, Math.floor(data.mesh.count / 2) + 1), element: 1 });
       if (first) state.stage = 0;
     } catch (e) {
@@ -400,7 +541,9 @@ $('element').addEventListener('input', (e) => { state.element = Number(e.target.
 for (const [id, key] of [['show-mesh', 'showMesh'], ['show-nodes', 'showNodes'], ['show-parts', 'showParts']])
   $(id).addEventListener('change', (e) => { state[key] = e.target.checked; render(); });
 $('reset-camera').addEventListener('click', () => view3d?.resetCamera());
+$('norm').addEventListener('change', (e) => { state.norm = e.target.value; render(); });
 $('stage-body').addEventListener('click', (e) => {
+  if (e.target.id === 'analyse') { analyse(); return; }
   const node = e.target.closest('[data-node]'), element = e.target.closest('[data-element]');
   if (node) { state.node = Number(node.dataset.node); render(); }
   else if (element) { state.element = Number(element.dataset.element); render(); }

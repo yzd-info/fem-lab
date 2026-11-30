@@ -83,6 +83,12 @@ main { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .toolbar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-top: 10px; font: 12.5px var(--font-mono); color: var(--ink-2); }
 .toolbar label { display: inline-flex; gap: 5px; align-items: center; }
 .toolbar input[type="range"] { width: 190px; }
+.toolbar select { width: auto; padding: 3px 6px; font-size: 12px; }
+.banner { border-left: 3px solid var(--c-ref); padding: 6px 10px; margin-top: 10px; font-size: 13.5px; }
+.banner.estimate { border-left-color: var(--c-err); }
+#details h4 { font-size: 14px; margin-top: 18px; }
+#details .read { font-size: 13.5px; color: var(--ink-2); margin: 6px 0 0; max-width: 80ch; }
+#details ul.read { padding-left: 18px; }
 .chart svg { display: block; width: 100%; }
 .chart text { fill: var(--muted); font: 11px var(--font-mono); }
 .chart .title { fill: var(--ink-2); }
@@ -177,6 +183,11 @@ table.plain td:first-child { text-align: left; color: var(--ink-2); }
       <div class="row"><label for="f-dt">Δt</label><input type="text" id="f-dt" placeholder="time step"></div>
       <div class="row"><label for="f-tEnd">t end</label><input type="text" id="f-tEnd" placeholder="multiple of Δt"></div>
     </fieldset>
+    <fieldset>
+      <legend>Exact solution (optional)</legend>
+      <div class="row"><label for="f-exact">T(x, t)</label><input type="text" id="f-exact" placeholder="leave empty if unknown"></div>
+      <p class="hint">Used only for error analysis, after it passes sampled checks of the equation and conditions.</p>
+    </fieldset>
     <button type="submit" class="primary" id="run">Run simulation</button>
     <div class="error" id="error" role="alert"></div>
   </form>
@@ -202,6 +213,7 @@ table.plain td:first-child { text-align: left; color: var(--ink-2); }
           <label data-tool="mesh"><input type="checkbox" id="show-mesh" checked> mesh</label>
           <label data-tool="nodes"><input type="checkbox" id="show-nodes" checked> nodes</label>
           <label data-tool="parts"><input type="checkbox" id="show-parts"> basis contributions N_j T_j</label>
+          <label data-tool="norm">norm in the plots <select id="norm"><option value="l2">L²</option><option value="h1">H¹ seminorm</option><option value="max">maximum (sampled)</option></select></label>
           <button type="button" class="ghost" id="reset-camera" data-tool="camera">Reset view</button>
         </div>
         <div class="chart" id="chart-a"></div>
@@ -227,6 +239,7 @@ table.plain td:first-child { text-align: left; color: var(--ink-2); }
 <script src="basis_core.js"></script>
 <script src="transient_core.js"></script>
 <script src="transient_data.js"></script>
+<script src="transient_error.js"></script>
 <script src="transient_ui.js"></script>
 </body>
 </html>

@@ -9,6 +9,7 @@
 #   python3 tests_transient.py                       (aynı çekirdek ↔ verification/transient_ref.py bağımsız referansı)
 #   node tests_transient_ui.js                       (Time Dependent sayfasının veri katmanı, transient_data.js)
 #   python3 verification/transient_skfem.py          (zamana bağlı çekirdek ↔ scikit-fem + scipy ve analitik çözümler)
+#   node tests_transient_error.js                    (zamana bağlı hata ölçüleri ve yakınsama, transient_error.js)
 # Herhangi biri sıfırdan farklı çıkış kodu verirse iş başarısız olur.
 name: CI
 
@@ -98,6 +99,8 @@ jobs:
       # yoksa betik atlamaz, başarısız olur.
       - name: Zamana bağlı scikit-fem doğrulaması (verification/transient_skfem.py)
         run: python verification/transient_skfem.py
+      - name: Zamana bağlı hata ve yakınsama testleri (tests_transient_error.js)
+        run: node tests_transient_error.js
 
       - name: Korpus raporunu sakla
         if: always()

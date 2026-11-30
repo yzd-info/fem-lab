@@ -11,7 +11,7 @@ starts empty. Enter α (one value, or one per element), L, the mesh, T(x, 0), a 
 on t), θ, Δt and the final time, then run the simulation.
 
 Stages: problem · domain and conditions · mesh · basis functions · approximation · spatial system · time scheme ·
-evolution · space–time surface · analysis.
+evolution · space–time surface · analysis · error.
 
 What the figures show:
 
@@ -20,7 +20,7 @@ What the figures show:
 - **Space:** dots are nodal values; curves between nodes are T_h = Σ N_j T_j.
 - **Space–time surface:** rows are computed levels (at most 121, first and last included; the page states when levels
   are left out). Facets between rows are a linear fill for display. The red section is exactly the selected level.
-- No reference solution is attached, so **no error is reported**.
+- Errors are reported only in the **error** stage, on request (see *Error analysis and convergence*).
 
 The figures are not evidence that the solution is correct; that evidence is in *Verification* below.
 
@@ -67,6 +67,89 @@ These are extensions made for this module, not statements from [1].
 | Insulated end (h = 0) | conservation of ∫T_h dx |
 | P2 and P3 in time-dependent problems (Example 3.6 is linear) | convergence rates, independent reference |
 | Critical time step | see below |
+
+## Error analysis and convergence
+
+Computed by `transient_error.js` at the final time (and, for the error history, at up to 81 time levels). The solver is
+not changed; it is only run again with other meshes and time steps.
+
+### Two kinds of reference
+
+| Kind | What it is | What the difference means |
+|---|---|---|
+| exact | a closed form T(x, t) typed by the user (optional field) | **true error**, after the expression has passed the checks below |
+| reference | a refined solution **of the same solver** | an **estimate** of the discretisation error. A mistake shared by both, in the problem entered or in the solver, cannot be seen |
+
+**Checks on an exact solution.** At sample points: the initial condition and Dirichlet values (closed forms, so only
+rounding is allowed: 1e-9 × scale); the equation and derivative boundary conditions with fourth-order finite
+differences, whose allowance comes from their own uncertainty (twice the change between steps δ and 2δ, plus
+64 ε·max|T|/δ^k rounding). This is numerical evidence, not a proof, and a change smaller than the allowance cannot be
+detected. A rejected expression is not used, and the page says why. **No exact solution is accepted for piecewise α**:
+a single expression cannot represent the interface conditions.
+
+### Norms
+
+With e the difference between the two functions:
+
+- L²: (∫ e² dx)^½; H¹ **seminorm**: (∫ (∂e/∂x)² dx)^½. Both are integrated element by element, never from nodal values.
+- Difference of two finite element solutions: the reference mesh is a nested refinement, so e is a polynomial on every
+  reference element and five-point Gauss quadrature is exact.
+- Difference from an exact solution: eight-point Gauss; the change against twelve points is monitored. ∂T/∂x of the
+  exact solution is a fourth-order finite difference whose uncertainty enters the H¹ reliability check.
+- Maximum: largest value at 41 points per element, so a **lower estimate** of the true maximum.
+- Nodal: largest difference at the nodes of the coarse mesh. No convergence order is claimed for it (nodal values can
+  be much more accurate than the function between them).
+
+### Separating time and space
+
+With u the exact solution, u_h(t) the semi-discrete solution (exact in time) and u_hΔt the computed one:
+u_hΔt − u = (u_hΔt − u_h) + (u_h − u).
+
+- **Time part:** u_hΔt minus the solution **on the same mesh** with up to 64 times as many Crank–Nicolson steps. The
+  spatial error is common to both and cancels. It is an estimate because u_h is itself computed.
+- **Space part:** that time-refined solution minus the exact solution, or minus a nested reference with
+  n_ref = n·⌊64/n⌋ elements, P3, and the same time steps.
+
+The two **functions** add up to the total error; their **norms do not**. Only ‖total‖ ≤ ‖time‖ + ‖space‖ holds. The
+parts can have opposite signs: for backward Euler on a coarse mesh the total error can grow while Δt is refined, as it
+approaches the spatial error (this case is tested).
+
+### How reference accuracy is judged
+
+Each reference is compared with a coarser one (half the time steps, or half the elements). That difference is used as
+the uncertainty of the reference; for a converging sequence it is larger than the error of the finer one, but it is an
+estimate, not a bound. A value is used only if the uncertainty is **at most 2 % of it**. By the triangle inequality the
+measured norm is then within about 2 % of the true one, and an order computed from two such values moves by at most
+log₂(1.02/0.98) ≈ 0.06. Values that fail are marked † and excluded from rates. Differences below 1e-11 × solution scale
+(accumulated rounding; divided by h for H¹) are marked r. If no rate can be formed, "—" is shown.
+
+### Convergence studies
+
+| | Spatial (h) | Temporal (Δt) |
+|---|---|---|
+| Fixed | degree p; time advanced with 2000 Crank–Nicolson steps (with an exact solution raised to 8000 or 20 000 if the time uncertainty requires it) | your mesh and θ |
+| Refined | n = 2, 4, 8, 16 (piecewise α: your mesh and its doublings, up to 16, or 64 with an exact solution) | Δt, Δt/2, Δt/4, starting from at most 312 steps |
+| Compared with | exact solution, or nested P3 reference | same mesh, 64 times finer Crank–Nicolson |
+| Check | time uncertainty measured on the finest mesh and applied to all meshes | reference uncertainty measured |
+| Theory | p + 1 in L² and maximum, p in H¹ | 2 for θ = ½, 1 otherwise |
+
+The observed order is r = log(e₁/e₂)/log(s₁/s₂) for consecutive values. The page prints it next to the theoretical
+order and does not issue a pass or fail verdict. "Settled" (the last two rates within 0.1) is a heuristic that only
+changes the wording. A time level with Δt above the stability limit (θ < ½) is marked unstable.
+
+**Assumptions.** The theoretical orders need a solution that is smooth up to t = 0, uniform meshes with jumps of α at
+element ends, and, for time, Δt small enough to be in the asymptotic range (Δt·λ_max is listed). Only the agreement of
+T₀ with Dirichlet values is checked; if they disagree, **no theoretical order is claimed**. Smoothness itself is not
+checked.
+
+### When something is not available
+
+| Situation | Result |
+|---|---|
+| no exact solution and n > 16 | no spatial or total error for your run (the reference cannot be 4 times finer within 64 elements); the time part is still computed |
+| more than 5000 time steps | no time reference for your run (20 000-step limit) |
+| piecewise α with too few admissible meshes | no spatial study |
+| exact solution inside the finite element space | errors at rounding level, no rate |
 
 ## Stability
 
@@ -118,9 +201,21 @@ node tests_transient_ui.js
 python3 verification/transient_skfem.py
 ```
 
-The last command needs the verification-only packages (`python3 -m pip install -r verification/requirements-verify.txt`:
+```bash
+node tests_transient_error.js
+```
+
+`verification/transient_skfem.py` needs the verification-only packages (`python3 -m pip install -r verification/requirements-verify.txt`:
 scikit-fem 11.0.0, with NumPy and SciPy). The application does not need them. The script fails, it does not skip, when
-they are missing. All four commands run in CI.
+they are missing.
+
+Each of the five commands above is a step of the CI workflow (`.github/workflows/ci.yml`), which is configured to run on
+pull requests and on pushes to `main`, with Python 3.9 and 3.12.
+
+`tests_transient_error.js` checks the norms against interpolation errors integrated by hand, the acceptance and
+rejection of exact solutions, spatial and temporal orders (also that reference-based values marked reliable agree with
+the true errors within 2 % in the tested cases), the labelling, and the cases in which no value or rate should be
+produced. It tests `transient_error.js` only, not how the page displays the results.
 
 `tests_transient_ui.js` checks that the data drawn on the page corresponds to the solver output (mesh, nodes, time
 levels, interpolation, boundary values, surface vertices, displayed step system). The drawing code itself has no
@@ -188,6 +283,7 @@ passed and only the analytical layer E failed.
 | `transient_data.js` | data for the figures, no DOM: input parsing, curves, surface vertices, step system |
 | `transient.html`, `transient_ui.js` | page, UI state, SVG figures, playback |
 | `transient3d.js` | space–time surface (Three.js 0.160.0, loaded only for that stage) |
+| `transient_error.js`, `tests_transient_error.js` | error norms and convergence studies, and their tests |
 | `verification/transient_ref.py` | independent reference |
 | `verification/transient_skfem.py` | verification against scikit-fem and SciPy |
 | `tests_transient.js`, `tests_transient.py`, `tests_transient_ui.js` | tests, run in CI |
