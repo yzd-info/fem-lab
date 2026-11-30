@@ -114,6 +114,14 @@ python3 tests_transient.py
 node tests_transient_ui.js
 ```
 
+```bash
+python3 verification/transient_skfem.py
+```
+
+The last command needs the verification-only packages (`python3 -m pip install -r verification/requirements-verify.txt`:
+scikit-fem 11.0.0, with NumPy and SciPy). The application does not need them. The script fails, it does not skip, when
+they are missing. All four commands run in CI.
+
 `tests_transient_ui.js` checks that the data drawn on the page corresponds to the solver output (mesh, nodes, time
 levels, interpolation, boundary values, surface vertices, displayed step system). The drawing code itself has no
 automated browser test.
@@ -129,7 +137,48 @@ automated browser test.
 
 The reference and the core share only the mathematics: the weak form, the θ-method and the continuous piecewise
 polynomial space. An error in that shared formulation would not be detected by their comparison; the textbook and
-analytical checks cover it.
+analytical checks cover it. Both were also written in the same development process, which is why a third-party library
+is used as well.
+
+### Verification against scikit-fem and SciPy
+
+`verification/transient_skfem.py` assembles the problem with scikit-fem (its own elements, quadrature and boundary
+integrals) and runs the core unchanged through `node`.
+
+**Basis and ordering.** scikit-fem orders its unknowns differently, and for P3 its interior functions are hierarchical,
+so their coefficients are not nodal values. With Φ[J, m] = ψ_m(x_J), built from the element's own basis functions,
+T = Φc, M_nodal = Φ⁻ᵀMΦ⁻¹ and F_nodal = Φ⁻ᵀF. Matrices are compared only after this transformation. Time integration
+runs on scikit-fem's own coefficients. At a fixed end the vertex coefficient equals the boundary value (the script
+checks this) and is eliminated with scikit-fem's `condense`.
+
+| Layer | Compared | Independence | Pass criterion |
+|---|---|---|---|
+| A | time grid; M, K, H, F(t); ∫T_h dx for an insulated rod | assembly by scikit-fem | max difference / largest entry ≤ 100 ε κ(Φ)² |
+| B | nodal values at every time level (6 cases) | scikit-fem matrices and Dirichlet elimination. **The θ loop is written in the script**, so the formula itself is not tested here | max\|ΔT\| / max(1, \|T\|) ≤ 100 ε κ(S) κ(Φ) N, S = M + θΔtA on the free unknowns |
+| C | order of the core's time error (3 cases, θ = 1, ½, 0) | semi-discrete system solved without the θ formula: matrix exponential for constant data, Radau for time-dependent data | orders 1, 2, 1 within ±0.1, starting at Δt λ_max ≤ 1; measured reference error at least 100 times below the smallest θ error |
+| D | λ_max | `scipy.linalg.eigh` on scikit-fem matrices | relative difference ≤ 1e-13 + 100 ε κ(M) |
+| E | L² error against three closed-form solutions, P1–P3 | exact solutions; the error is integrated by scikit-fem; scikit-fem with the matrix exponential is measured the same way | order p+1 within ±0.2 on the finest pair; time error of the core below 1 % of the spatial error |
+
+**Why these tolerances.** In A and B both sides are exact in exact arithmetic (the quadrature is exact for these
+polynomial integrands, and both run the same linear recursion), so only rounding remains. It is amplified by the
+condition number of the basis change and, per time step, of the step matrix. The 1e-13 in D is the stopping width of
+the core's bisection. The factor 100 is a heuristic allowance for the unknown constant in these rounding bounds; every
+bound is also required to be at most 1e-8, so that a large condition number cannot make a check vacuous. The script
+prints each measured value next to its bound. C and E use the asymptotic orders of the θ-method (O(Δt), or O(Δt²) for
+θ = ½) and of degree-p elements for smooth solutions (O(h^{p+1}) in L²).
+
+**Agreement is not correctness.** In a one-off sensitivity run on copies of the files (not part of CI), the same error
+was planted in both the core and the scikit-fem model. With the mass matrix scaled by 1.02 on both sides, layers A to D
+passed and only the analytical layer E failed.
+
+**Not verified by this script:**
+
+- The weak form itself: scikit-fem is given the form written by us. Layer E and the textbook benchmark test it.
+- The θ formula in B (shared by construction); C tests the order of the result without using it.
+- The sign choice for convection at the right end: A–D only confirm that two implementations agree; E tests it with a
+  mirrored analytical mode.
+- Time accuracy with initial data that disagree with a Dirichlet value (trajectory only, layer B).
+- Uniform meshes only, α constant per element; no source term; no equation other than this heat equation.
 
 ## Files
 
@@ -140,5 +189,6 @@ analytical checks cover it.
 | `transient.html`, `transient_ui.js` | page, UI state, SVG figures, playback |
 | `transient3d.js` | space–time surface (Three.js 0.160.0, loaded only for that stage) |
 | `verification/transient_ref.py` | independent reference |
-| `tests_transient.js`, `tests_transient.py`, `tests_transient_ui.js` | tests (not yet part of the CI workflow) |
+| `verification/transient_skfem.py` | verification against scikit-fem and SciPy |
+| `tests_transient.js`, `tests_transient.py`, `tests_transient_ui.js` | tests, run in CI |
 | `docs/TRANSIENT.md` | this page |
