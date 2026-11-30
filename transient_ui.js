@@ -1,0 +1,418 @@
+/* =====================================================================
+   transient_ui.js — Time Dependent sayfasının EKRAN katmanı: tek durum nesnesi, aşamalar, SVG grafikleri, oynatma.
+   Hesap yapmaz: bütün sayılar transient_data.js'ten (o da çözücüden) gelir. Her kontrol yalnız `state`'i değiştirir ve
+   render() çağırır (statik sayfadaki kuralın aynısı).
+   BÖLÜM HARİTASI: 1. durum ve yardımcılar · 2. SVG grafiği · 3. aşamalar · 4. çizim döngüsü · 5. oynatma ve olaylar
+   ===================================================================== */
+(function () {
+'use strict';
+
+/* ---------- 1. DURUM VE YARDIMCILAR ---------- */
+const $ = (id) => document.getElementById(id);
+const TICK_MS = 80;                       // 1× hızda iki kare arası; hız yalnız bunu değiştirir, kareleri değil
+const state = {
+  data: null, version: 0, stale: false, stage: 0, k: 0, playing: false, speed: 1, node: 1, element: 1,
+  showMesh: true, showNodes: true, showParts: false, theme: 'auto'
+};
+try { const t = localStorage.getItem('fem-theme'); if (t === 'light' || t === 'dark') state.theme = t; } catch (e) { /* depolama kapalı olabilir */ }
+
+let lib = null;                           // { data: transientData(...) }
+let timer = null, view3d = null, view3dLoading = false, view3dError = '', formulaKey = '', surfaceCache = null;
+
+/* Neden CORE metinden okunuyor: şekil fonksiyonları, kuadratür, LU ve güvenli ayrıştırıcı statik sayfada tek yerde
+   tanımlı; kopyalanmaz. Yalnız kendi sunucumuzdan gelen /index.html'in işaretli bloğu çalıştırılır (kullanıcı girdisi
+   buraya hiç karışmaz; kullanıcı ifadeleri o bloktaki beyaz listeli ayrıştırıcıdan geçer). */
+async function loadLibraries() {
+  const response = await fetch('/index.html');
+  if (!response.ok) throw new Error('index.html could not be loaded');
+  const block = (await response.text()).split('/*CORE-START*/')[1].split('/*CORE-END*/')[0];
+  const core = new Function(block + '; return { shapeFunctions, shapeDerivatives, gaussLegendre, solveLinear, luSolve, parseExpression };')();
+  const solver = window.transientHeat(core);
+  return { data: window.transientData(core, solver, window.femExtension(core)) };
+}
+
+const fmt = (v) => {
+  if (!Number.isFinite(v)) return String(v);
+  if (v === 0) return '0';
+  const a = Math.abs(v);
+  return a >= 1e5 || a < 1e-3 ? v.toExponential(3) : String(Number(v.toPrecision(5)));
+};
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const texNumber = (v) => fmt(v).replace(/e([+-]?)(\d+)/, (m, sign, power) => `\\times 10^{${sign === '-' ? '-' : ''}${power}}`);
+
+/* ---------- 2. SVG GRAFİĞİ ----------
+   Tek çizici: eğriler verilen noktalardan DOĞRU parçalarıyla birleştirilir (yumuşatma yok); noktalar zaten FEM'in kendi
+   tabanından örneklenmiştir. */
+function ticks(lo, hi, count = 5) {
+  const span = hi - lo || 1, raw = span / count, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw), out = [];
+  for (let v = Math.ceil(lo / step - 1e-9) * step; v <= hi + step * 1e-9; v += step) out.push(Math.abs(v) < step * 1e-9 ? 0 : v);
+  return out;
+}
+function pad(range) {
+  const span = range.hi - range.lo || Math.max(1, Math.abs(range.hi));
+  return [range.lo - 0.08 * span, range.hi + 0.08 * span];
+}
+function chart(host, cfg) {
+  host.hidden = !cfg;
+  if (!cfg) { host.innerHTML = ''; return; }
+  const W = Math.max(300, host.clientWidth || 600), H = cfg.height || 300, m = { l: 64, r: 16, t: 24, b: 38 };
+  const [x0, x1] = cfg.x, [y0, y1] = cfg.y;
+  const X = (v) => m.l + (v - x0) / (x1 - x0) * (W - m.l - m.r), Y = (v) => H - m.b - (v - y0) / (y1 - y0) * (H - m.t - m.b);
+  let s = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="${esc(cfg.title || cfg.yLabel || 'chart')}">`;
+  if (!cfg.noAxes) {
+    for (const v of ticks(y0, y1)) s += `<line class="grid" x1="${m.l}" x2="${W - m.r}" y1="${Y(v)}" y2="${Y(v)}"/><text x="${m.l - 7}" y="${Y(v) + 4}" text-anchor="end">${fmt(v)}</text>`;
+    for (const v of ticks(x0, x1, W < 500 ? 4 : 7)) s += `<text x="${X(v)}" y="${H - m.b + 16}" text-anchor="middle">${fmt(v)}</text>`;
+    s += `<line class="axis" x1="${m.l}" x2="${W - m.r}" y1="${H - m.b}" y2="${H - m.b}"/><line class="axis" x1="${m.l}" x2="${m.l}" y1="${m.t}" y2="${H - m.b}"/>`;
+    s += `<text class="title" x="${W - m.r}" y="${H - 6}" text-anchor="end">${esc(cfg.xLabel || '')}</text><text class="title" x="6" y="13">${esc(cfg.yLabel || '')}</text>`;
+  }
+  for (const v of cfg.vlines || []) s += `<line class="mesh" x1="${X(v)}" x2="${X(v)}" y1="${m.t}" y2="${H - m.b}"/>`;
+  for (const line of cfg.lines || []) {
+    const d = line.pts.map((q, i) => `${i ? 'L' : 'M'}${X(q[0]).toFixed(2)},${Y(q[1]).toFixed(2)}`).join('');
+    s += `<path d="${d}" fill="none" style="stroke:${line.color}" stroke-width="${line.width || 1.6}" ${line.dash ? `stroke-dasharray="${line.dash}"` : ''} ${line.opacity ? `opacity="${line.opacity}"` : ''}/>`;
+  }
+  for (const dot of cfg.dots || []) {
+    s += `<circle cx="${X(dot.x)}" cy="${Y(dot.y)}" r="${dot.r || 3.6}" style="fill:${dot.hollow ? 'var(--surface)' : dot.color};stroke:${dot.color}" stroke-width="1.6" ${dot.node ? `class="hit" data-node="${dot.node}"` : ''}>${dot.title ? `<title>${esc(dot.title)}</title>` : ''}</circle>`;
+  }
+  for (const r of cfg.rects || []) s += `<rect x="${X(r.x0)}" y="${Y(r.y1)}" width="${X(r.x1) - X(r.x0)}" height="${Y(r.y0) - Y(r.y1)}" style="fill:${r.color}" opacity="${r.opacity}" ${r.element ? `class="hit" data-element="${r.element}"` : ''}/>`;
+  for (const t of cfg.texts || []) s += `<text x="${X(t.x)}" y="${Y(t.y) + (t.dy || 0)}" text-anchor="${t.anchor || 'middle'}" ${t.strong ? 'class="strong"' : ''}>${esc(t.text)}</text>`;
+  host.innerHTML = s + '</svg>';
+  host.onmousemove = cfg.probe ? (e) => {
+    const box = host.querySelector('svg').getBoundingClientRect();
+    const x = x0 + ((e.clientX - box.left) * W / box.width - m.l) / (W - m.l - m.r) * (x1 - x0);
+    $('probe').textContent = x >= x0 && x <= x1 ? cfg.probe(x) : '';
+  } : null;
+}
+const legend = (items) => { $('legend').innerHTML = items.map((i) => `<span><i style="border-color:${i.color};border-top-style:${i.style || 'solid'}"></i>${esc(i.text)}</span>`).join(''); };
+
+/* ---------- Ortak çizim parçaları ---------- */
+const curveLines = (segments, color, width = 2.4, extra = {}) => segments.map((s) => ({ pts: s.x.map((x, i) => [x, s.T[i]]), color, width, ...extra }));
+const meshLines = (d) => (state.showMesh ? Array.from({ length: d.mesh.n + 1 }, (_, e) => e * d.mesh.h) : []);
+const nodeDots = (d, k, color = 'var(--c-fem)') => (!state.showNodes ? [] : lib.data.nodalPoints(d, k).map((q) => ({
+  x: q.x, y: q.T, color, node: q.j, hollow: (q.j - 1) % d.mesh.p !== 0, r: q.j === state.node ? 6 : 3.6, title: `node ${q.j}: x = ${fmt(q.x)}, T = ${fmt(q.T)}`
+})));
+function evolutionChart(host, d, parts, height = 330) {
+  const lines = [...curveLines(lib.data.curve(d, 0), 'var(--c-mesh)', 1.4, { dash: '5 4' })];
+  if (parts) for (const seg of lib.data.buildUp(d, state.k, 25)) for (const part of seg.parts)
+    lines.push({ pts: seg.x.map((x, i) => [x, part.values[i]]), color: 'var(--c-basis)', width: part.I === state.node ? 2.2 : 1, opacity: part.I === state.node ? 1 : 0.55 });
+  lines.push(...curveLines(lib.data.curve(d, state.k), 'var(--c-fem)'));
+  if (parts && !d.partsRange) d.partsRange = lib.data.partsRange(d);
+  chart(host, {
+    height, x: [0, d.pb.L], y: pad(parts ? d.partsRange : d.range), xLabel: 'x', yLabel: 'T_h(x, t)', vlines: meshLines(d), lines, dots: nodeDots(d, state.k),
+    probe: (x) => `x = ${fmt(x)}   T_h(x, t) = ${fmt(lib.data.valueAt(d, state.k, x))}   (finite element interpolation)`
+  });
+}
+function historyChart(host, d, height = 210) {
+  const history = lib.data.nodeHistory(d, state.node);
+  const values = history.map((q) => q.T);
+  chart(host, {
+    height, x: [0, d.times[d.steps]], y: pad({ lo: Math.min(...values), hi: Math.max(...values) }), xLabel: 't', yLabel: `T at node ${state.node} (x = ${fmt(d.mesh.x[state.node - 1])})`,
+    lines: [{ pts: history.map((q) => [q.t, q.T]), color: 'var(--c-ref)', width: 1.8 }],
+    dots: [{ x: history[state.k].t, y: history[state.k].T, color: 'var(--c-fem)', r: 5, title: `t = ${fmt(history[state.k].t)}` }]
+  });
+}
+/* Matris tablosu: büyük sistemlerde seçili elemanı içeren pencere; elemanın bloğu vurgulanır. */
+function matrixTable(title, M, rows, cols, block = []) {
+  let s = `<div class="matrix"><table><caption>${esc(title)}</caption><tr><th></th>${cols.map((j) => `<th>${j + 1}</th>`).join('')}</tr>`;
+  for (const i of rows) s += `<tr><th>${i + 1}</th>${cols.map((j) => `<td class="${block.includes(i) && block.includes(j) ? 'block' : M[i][j] === 0 ? 'zero' : ''}">${fmt(M[i][j])}</td>`).join('')}</tr>`;
+  return s + '</table></div>';
+}
+function vectorTable(title, vectors, headers, rows) {
+  return `<div class="matrix"><table><caption>${esc(title)}</caption><tr><th></th>${headers.map((h) => `<th>${esc(h)}</th>`).join('')}</tr>${rows.map((i) => `<tr><th>${i + 1}</th>${vectors.map((v) => `<td>${fmt(v[i])}</td>`).join('')}</tr>`).join('')}</table></div>`;
+}
+const windowNote = (d, rows) => (rows.length < d.mesh.count ? `<p class="hint">Showing rows and columns ${rows[0] + 1}–${rows.at(-1) + 1} of ${d.mesh.count}; move the element slider to pan.</p>` : '');
+const bcText = (d, side) => {
+  const bc = d.pb[side], tex = d.spec.tex[side], x = side === 'left' ? '0' : 'L';
+  if (bc.type === 'dirichlet') return `T(${x}, t) = ${tex}`;
+  if (bc.type === 'insulated') return `\\dfrac{\\partial T}{\\partial x}(${x}, t) = 0`;
+  return `-K\\dfrac{\\partial T}{\\partial n} = h\\,(T - T_\\infty),\\quad h = ${texNumber(bc.h)},\\; T_\\infty = ${tex}\\quad (x = ${x})`;
+};
+const bcShort = (d, side) => ({ dirichlet: 'T prescribed', convection: 'convection', insulated: 'insulated' }[d.pb[side].type]);
+const alphaTex = (d) => (d.pb.alpha.every((a) => a === d.pb.alpha[0]) ? `\\alpha = ${texNumber(d.pb.alpha[0])}`
+  : `\\alpha^{(e)} = (${d.pb.alpha.length > 8 ? [...d.pb.alpha.slice(0, 4).map(texNumber), '\\dots', texNumber(d.pb.alpha.at(-1))].join(',\\ ') : d.pb.alpha.map(texNumber).join(',\\ ')})`);
+
+/* ---------- 3. AŞAMALAR ----------
+   Her aşama: başlık, kısa metin, formüller (yalnız aşama/veri değişince dizilir), gösterdiği araçlar ve draw().
+   time: oynatma çubuğunun görünüp görünmeyeceği (zamandan bağımsız aşamalarda gizlenir). */
+const STAGES = [
+  { id: 'problem', name: 'Problem', title: 'The initial–boundary value problem', time: false, tools: [],
+    text: 'The storage term ∂T/∂t is the rate of change of temperature; the diffusion term spreads heat from warmer to colder regions. There is no heat source. One initial condition and one condition at each end close the problem.',
+    formulas: (d) => [`\\underbrace{\\frac{\\partial T}{\\partial t}}_{\\text{storage}} - \\underbrace{\\alpha\\,\\frac{\\partial^2 T}{\\partial x^2}}_{\\text{diffusion}} = 0,\\qquad 0 < x < L = ${texNumber(d.pb.L)},\\quad 0 < t \\le ${texNumber(d.times[d.steps])}`,
+      `${alphaTex(d)}`, `T(x, 0) = ${d.spec.tex.T0}`, bcText(d, 'left'), bcText(d, 'right'), ...(d.spec.usesRhoCp ? [`\\rho c_p = ${texNumber(d.pb.rhoCp)},\\qquad \\bar h = h/\\rho c_p`] : [])],
+    draw() {} },
+
+  { id: 'domain', name: 'Domain', title: 'Domain, boundary and initial conditions', time: false, tools: ['mesh', 'nodes'],
+    text: 'The solid curve is the initial function you entered. The finite element initial state takes its values at the nodes only (T_j⁰ = T₀(x_j)) and interpolates between them, so the two curves can differ inside elements.',
+    formulas: () => [],
+    draw(d) {
+      const input = lib.data.inputInitial(d), values = [...input.map((q) => q.T), d.range.lo, d.range.hi];
+      chart($('chart-a'), { height: 90, noAxes: true, x: [-0.22 * d.pb.L, 1.22 * d.pb.L], y: [0, 1], title: 'one-dimensional domain',
+        rects: [{ x0: 0, x1: d.pb.L, y0: 0.42, y1: 0.66, color: 'var(--c-mesh)', opacity: 0.35 }],
+        texts: [{ x: 0, y: 0.18, text: `x = 0 · ${bcShort(d, 'left')}`, strong: true }, { x: d.pb.L, y: 0.18, text: `x = ${fmt(d.pb.L)} · ${bcShort(d, 'right')}`, strong: true }, { x: d.pb.L / 2, y: 0.84, text: 'rod, 0 ≤ x ≤ L' }] });
+      chart($('chart-b'), { height: 290, x: [0, d.pb.L], y: pad({ lo: Math.min(...values), hi: Math.max(...values) }), xLabel: 'x', yLabel: 'initial temperature', vlines: meshLines(d),
+        lines: [{ pts: input.map((q) => [q.x, q.T]), color: 'var(--c-input)', width: 2 }, ...curveLines(lib.data.curve(d, 0), 'var(--c-fem)', 2, { dash: '6 4' })], dots: nodeDots(d, 0) });
+      legend([{ color: 'var(--c-input)', text: 'input T₀(x)' }, { color: 'var(--c-fem)', style: 'dashed', text: 'finite element T_h(x, 0)' }]);
+    } },
+
+  { id: 'mesh', name: 'Mesh', title: 'Mesh, nodes and connectivity', time: false, tools: ['element'],
+    text: 'The domain is divided into equal elements. An element of degree p has p + 1 equally spaced nodes; neighbouring elements share their end node, which makes the approximation continuous. Click an element or move the slider.',
+    formulas: (d) => [`n = ${d.mesh.n},\\quad p = ${d.mesh.p},\\quad h = ${texNumber(d.mesh.h)},\\quad N = np + 1 = ${d.mesh.count} \\text{ nodes},\\qquad \\text{local } i \\to \\text{global } (e-1)p + i`],
+    draw(d) {
+      const { mesh } = d, labelEvery = mesh.count <= 25 ? 1 : mesh.p * Math.max(1, Math.ceil(mesh.n / 12));
+      const rects = Array.from({ length: mesh.n }, (_, e) => ({ x0: e * mesh.h, x1: (e + 1) * mesh.h, y0: 0.38, y1: 0.62, color: e + 1 === state.element ? 'var(--c-basis)' : 'var(--c-mesh)', opacity: e + 1 === state.element ? 0.45 : e % 2 ? 0.14 : 0.26, element: e + 1 }));
+      const texts = mesh.x.flatMap((x, j) => (j % labelEvery === 0 || j === mesh.count - 1 ? [{ x, y: 0.2, text: String(j + 1) }] : []));
+      for (let e = 0; e < mesh.n; e++) if (mesh.n <= 16 || e + 1 === state.element) texts.push({ x: (e + 0.5) * mesh.h, y: 0.8, text: `e${e + 1}`, strong: e + 1 === state.element });
+      chart($('chart-a'), { height: 170, noAxes: true, x: [-0.03 * d.pb.L, 1.03 * d.pb.L], y: [0, 1], title: 'finite element mesh', rects, texts,
+        dots: mesh.x.map((x, j) => ({ x, y: 0.5, color: 'var(--ink)', hollow: j % mesh.p !== 0, r: mesh.count > 65 ? 2 : 4, title: `node ${j + 1}, x = ${fmt(x)}` })) });
+      const nodes = mesh.connectivity[state.element - 1];
+      $('details').innerHTML = `<div class="table-wrap"><table class="plain"><caption class="hint">Element ${state.element}: [${fmt((state.element - 1) * mesh.h)}, ${fmt(state.element * mesh.h)}], α = ${fmt(d.pb.alpha[state.element - 1])}</caption><tr><th>local node i</th>${nodes.map((_, i) => `<th>${i + 1}</th>`).join('')}</tr><tr><td>global node j</td>${nodes.map((I) => `<td>${I + 1}</td>`).join('')}</tr><tr><td>x_j</td>${nodes.map((I) => `<td>${fmt(mesh.x[I])}</td>`).join('')}</tr></table></div>`;
+    } },
+
+  { id: 'basis', name: 'Basis', title: 'Global basis functions', time: false, tools: ['node', 'mesh', 'nodes'],
+    text: 'N_j is 1 at node j and 0 at every other node. It is non-zero only on the elements that contain node j, which is why the matrices are sparse. The same functions are used as weighting functions (Galerkin).',
+    formulas: () => ['N_j(x_i) = \\delta_{ij},\\qquad \\sum_{j} N_j(x) = 1,\\qquad W_i = N_i \\quad (\\text{3.95})'],
+    draw(d) {
+      const lines = [];
+      for (let j = 1; j <= d.mesh.count; j++) {
+        if (d.mesh.count > 40 && Math.abs(j - state.node) > 2 * d.mesh.p) continue;
+        const shape = lib.data.globalShape(d, j, 31);
+        for (const seg of shape.segs.filter((s) => s.local !== null)) lines.push({ pts: seg.x.map((x, i) => [x, seg.N[i]]), color: j === state.node ? 'var(--c-basis)' : 'var(--c-basis-soft)', width: j === state.node ? 3 : 1.3 });
+      }
+      lines.sort((a, b) => a.width - b.width);
+      chart($('chart-a'), { height: 280, x: [0, d.pb.L], y: [-0.45, 1.2], xLabel: 'x', yLabel: `N_j(x), highlighted j = ${state.node}`, vlines: meshLines(d), lines,
+        dots: !state.showNodes ? [] : d.mesh.x.map((x, j) => ({ x, y: j + 1 === state.node ? 1 : 0, color: 'var(--c-basis)', node: j + 1, hollow: j % d.mesh.p !== 0, title: `node ${j + 1}` })) });
+      legend([{ color: 'var(--c-basis)', text: 'selected N_j' }, { color: 'var(--c-basis-soft)', text: 'other basis functions' }]);
+    } },
+
+  { id: 'approx', name: 'Approximation', title: 'Spatial approximation', time: true, tools: ['node', 'mesh', 'nodes'],
+    text: 'Space and time are separated: the basis functions depend on x only and the nodal temperatures T_j depend on t only. At the selected time level the red curve is the sum of the green contributions N_j T_j.',
+    formulas: () => ['T(x,t) \\approx T_h(x,t) = \\sum_{j=1}^{N} N_j(x)\\,T_j(t)\\quad(\\text{3.96}),\\qquad \\frac{\\partial T_h}{\\partial t} = \\sum_j N_j\\,\\dot T_j\\quad(\\text{3.98})'],
+    draw(d) {
+      evolutionChart($('chart-a'), d, true);
+      legend([{ color: 'var(--c-fem)', text: 'T_h at the selected level' }, { color: 'var(--c-basis)', text: 'N_j T_j (thick: selected node)' }, { color: 'var(--c-mesh)', style: 'dashed', text: 'T_h at t = 0' }]);
+    } },
+
+  { id: 'space', name: 'Space system', title: 'Spatially discretized system', time: true, tools: ['element'],
+    text: 'Weighting the equation with each N_i and integrating the diffusion term by parts turns the partial differential equation into N ordinary differential equations in time. M measures storage, K diffusion; convection adds H on the boundary diagonal and F on the right-hand side.',
+    formulas: () => ['M\\,\\dot T + (K + H)\\,T = F(t),\\qquad M_{ij} = \\int_0^L N_i N_j\\,dx,\\qquad K_{ij} = \\int_0^L \\alpha\\, N_i\' N_j\'\\,dx \\qquad (\\text{3.101, 3.109–3.111})'],
+    draw(d) {
+      const r = d.result, element = r.elements[state.element - 1], local = element.nodes.map((_, i) => i), rows = lib.data.matrixWindow(d.mesh.count, state.element, d.mesh.p);
+      const F = lib.data.stepSystemAt(d, Math.min(state.k, d.steps - 1))[state.k === d.steps ? 'F1' : 'F0'];
+      const hasH = r.H.some((row) => row.some((v) => v !== 0));
+      $('details').innerHTML = `<p class="hint">Element ${state.element} matrices (rows and columns are local nodes):</p><div class="matrices">${matrixTable(`M^(${state.element})`, element.M, local, local, local)}${matrixTable(`K^(${state.element})`, element.K, local, local, local)}</div>
+        <p class="hint" style="margin-top:12px">Assembled system; the highlighted block receives the contribution of element ${state.element}:</p><div class="matrices">${matrixTable('M', r.M, rows, rows, element.nodes)}${matrixTable('K', r.K, rows, rows, element.nodes)}${hasH ? matrixTable('H (boundary convection)', r.H, rows, rows) : ''}${vectorTable(`F(t = ${fmt(d.times[state.k])})`, [F], ['F'], rows)}</div>${windowNote(d, rows)}`;
+    } },
+
+  { id: 'time', name: 'Time scheme', title: 'Time discretization: the θ-method', time: true, tools: ['element'],
+    text: 'The time derivative is replaced by a difference over one step and T by a weighted average of both levels. Known quantities at tⁿ form the right-hand side; one linear system gives Tⁿ⁺¹. The table is the system of the step that starts at the selected level.',
+    formulas: (d) => ['\\dot T \\approx \\frac{T^{n+1} - T^n}{\\Delta t}\\;(\\text{3.102}),\\qquad T \\approx \\theta T^{n+1} + (1-\\theta)T^n\\;(\\text{3.103})',
+      '\\big[M + \\theta\\Delta t\\,(K+H)\\big]T^{n+1} = \\big[M - (1-\\theta)\\Delta t\\,(K+H)\\big]T^{n} + \\Delta t\\,\\big[\\theta F^{n+1} + (1-\\theta)F^{n}\\big]\\;(\\text{3.104, 3.114})',
+      `\\theta = ${texNumber(d.pb.theta)},\\qquad \\Delta t = ${texNumber(d.pb.dt)},\\qquad ${d.steps} \\text{ steps}` + (d.pb.theta === 0 ? '\\qquad (\\text{the consistent } M \\text{ is still solved at every step})' : '')],
+    draw(d) {
+      const n = Math.min(state.k, d.steps - 1), sys = lib.data.stepSystemAt(d, n), rows = lib.data.matrixWindow(d.mesh.count, state.element, d.mesh.p);
+      const fixed = d.result.dirichlet.map((q) => q.node + 1);
+      $('details').innerHTML = `<p class="hint" style="margin-top:10px">Step n = ${n}: t = ${fmt(sys.t0)} → ${fmt(sys.t1)}. ${fixed.length ? `Rows of prescribed nodes (${fixed.join(', ')}) are replaced by T = T_b(tⁿ⁺¹), as in (3.108).` : 'No prescribed nodes.'}</p>
+        <div class="matrices">${matrixTable('A (left-hand side)', sys.A, rows, rows)}${vectorTable('b and solution', [sys.b, d.frames[n], sys.next], ['b', 'Tⁿ', 'Tⁿ⁺¹'], rows)}</div>${windowNote(d, rows)}
+        <p class="hint">Relative residual max|A Tⁿ⁺¹ − b| of the displayed system with the solver's Tⁿ⁺¹: ${sys.residual.toExponential(1)}.</p>`;
+    } },
+
+  { id: 'evolve', name: 'Evolution', title: 'Computed time evolution', time: true, tools: ['node', 'mesh', 'nodes', 'parts'],
+    text: 'Every frame is a time level computed by the solver; no frames are interpolated in time. Dots are nodal values (filled: element end nodes; open: interior nodes); the curve between them is the finite element interpolation. Click a node to follow its history.',
+    formulas: () => [],
+    draw(d) {
+      evolutionChart($('chart-a'), d, state.showParts);
+      historyChart($('chart-b'), d);
+      legend([{ color: 'var(--c-fem)', text: 'T_h at the selected level' }, { color: 'var(--c-mesh)', style: 'dashed', text: 'T_h at t = 0' }, { color: 'var(--c-ref)', text: 'history of the selected node' }]);
+    } },
+
+  { id: 'surface', name: 'Space–time', title: 'Space–time surface', time: true, tools: ['mesh', 'nodes', 'camera'],
+    text: 'Height is temperature over position x and time t. Thin lines along x are computed time levels; the red line is the selected level with its nodes. The coloured facets between levels are a linear fill for display only. Drag to rotate, scroll to zoom.',
+    formulas: () => [],
+    draw(d) { drawSurface(d); } },
+
+  { id: 'analysis', name: 'Analysis', title: 'Behaviour and diagnostics', time: true, tools: ['node'],
+    text: 'No reference solution is attached to this run, so no error is reported. The quantities below describe the computed solution and the stability of the time scheme for this mesh.',
+    formulas: () => [],
+    draw(d) {
+      const extrema = lib.data.nodalExtrema(d), all = extrema.flatMap((q) => [q.min, q.max]);
+      chart($('chart-a'), { height: 220, x: [0, d.times[d.steps]], y: pad({ lo: Math.min(...all), hi: Math.max(...all) }), xLabel: 't', yLabel: 'largest and smallest nodal value',
+        lines: [{ pts: extrema.map((q) => [q.t, q.max]), color: 'var(--c-fem)' }, { pts: extrema.map((q) => [q.t, q.min]), color: 'var(--c-ref)' }],
+        dots: ['max', 'min'].map((key) => ({ x: d.times[state.k], y: extrema[state.k][key], color: 'var(--ink)', title: `${key} = ${fmt(extrema[state.k][key])}` })) });
+      historyChart($('chart-b'), d);
+      legend([{ color: 'var(--c-fem)', text: 'max T_j' }, { color: 'var(--c-ref)', text: 'min T_j' }]);
+      const s = d.result.stability, limited = d.pb.theta < 0.5;
+      const verdict = !limited ? 'stable for every Δt (θ ≥ 1/2)' : d.pb.dt <= s.dtCritical ? 'within the stability limit' : 'ABOVE the stability limit';
+      $('details').innerHTML = `<div class="table-wrap"><table class="plain">
+        <tr><td>largest eigenvalue λ_max of (K+H)v = λMv</td><td>${s.lambdaMax === null ? '—' : fmt(s.lambdaMax)}</td></tr>
+        <tr><td>critical time step Δt_cr = 2/((1−2θ)λ_max)</td><td>${limited ? fmt(s.dtCritical) : 'none'}</td></tr>
+        <tr><td>Δt used</td><td>${fmt(d.pb.dt)}</td></tr><tr><td>linear stability</td><td>${verdict}</td></tr></table></div>
+        <p class="hint">Stability is not accuracy: it does not exclude oscillations (for example θ = 1/2 with a large Δt, or a very small Δt with the consistent mass matrix), and it says nothing about the discretization error.</p>
+        ${d.result.warnings.length ? `<ul class="warnings">${d.result.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}`;
+    } }
+];
+
+/* 3B: Three.js ve transient3d.js yalnız bu aşama ilk açıldığında yüklenir; yüklenemezse (ağ ya da WebGL yok) neden yazılır,
+   diğer bütün aşamalar çalışmaya devam eder. */
+function drawSurface(d) {
+  $('surface').hidden = !!view3dError;
+  if (view3dError) { $('details').innerHTML = `<p class="hint">3D view unavailable (${esc(view3dError)}). The Evolution stage shows the same computed levels in 2D.</p>`; return; }
+  if (!view3d) {
+    if (view3dLoading) return;
+    view3dLoading = true;
+    $('details').innerHTML = '<p class="hint">Loading the 3D view…</p>';
+    import('./transient3d.js').then(({ createSurface3D }) => { view3d = createSurface3D($('surface')); })
+      .catch((e) => { view3dError = e.message; })
+      .finally(() => { view3dLoading = false; render(); });
+    return;
+  }
+  if (!surfaceCache || surfaceCache.version !== state.version) {
+    const surf = lib.data.surface(d);
+    surfaceCache = { version: state.version, surf, geometry: lib.data.surfaceGeometry(d, surf) };
+  }
+  view3d.update({ key: `${state.version}|${state.theme}|${matchMedia('(prefers-color-scheme: dark)').matches}|${state.showMesh}`, surf: surfaceCache.surf, geometry: surfaceCache.geometry,
+    curve: lib.data.curve(d, state.k, 2 * d.mesh.p + 1), nodes: state.showNodes ? lib.data.nodalPoints(d, state.k) : [], time: d.times[state.k], showMesh: state.showMesh,
+    labels: { x: [0, d.pb.L].map(fmt), t: [0, d.times[d.steps]].map(fmt), T: [d.range.lo, d.range.hi].map(fmt) } });
+  const { surf } = surfaceCache;
+  $('details').innerHTML = `<p class="hint">${surf.subsampled ? `Surface rows: ${surf.levels.length} of the ${d.steps + 1} computed time levels (first and last included).` : `Surface rows: all ${surf.levels.length} computed time levels.`} The red section always shows exactly the level selected below.</p>`;
+}
+
+/* ---------- 4. ÇİZİM DÖNGÜSÜ ---------- */
+function applyTheme() {
+  if (state.theme === 'auto') document.documentElement.removeAttribute('data-theme'); else document.documentElement.setAttribute('data-theme', state.theme);
+  document.querySelectorAll('[data-theme-choice]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.themeChoice === state.theme)));
+}
+function renderForm() {
+  $('n-out').textContent = $('f-n').value;
+  let convection = false;
+  for (const side of ['left', 'right']) {
+    const type = $(`f-${side}-type`).value;
+    $(`${side}-h-row`).hidden = type !== 'convection';
+    $(`${side}-value-row`).hidden = !(type === 'convection' || type === 'dirichlet');
+    $(`${side}-value-label`).textContent = type === 'convection' ? 'T∞(t)' : 'T(t)';
+    convection = convection || type === 'convection';
+  }
+  $('rhocp-row').hidden = !convection;
+}
+function render() {
+  applyTheme();
+  renderForm();
+  const d = state.data;
+  $('empty').hidden = !!d;
+  $('viewer').hidden = !d;
+  if (!d) return;
+  const stage = STAGES[state.stage];
+  $('stale').hidden = !state.stale;
+  $('stage-body').classList.toggle('outdated', state.stale);
+  $('stages').innerHTML = STAGES.map((s, i) => `<button type="button" data-stage="${i}" ${i === state.stage ? 'aria-current="step"' : ''}>${i + 1} · ${s.name}</button>`).join('');
+  $('stage-title').textContent = stage.title;
+  $('stage-text').textContent = stage.text;
+  $('prev-stage').disabled = state.stage === 0;
+  $('next-stage').disabled = state.stage === STAGES.length - 1;
+  for (const el of document.querySelectorAll('[data-tool]')) el.hidden = !stage.tools.includes(el.dataset.tool);
+  $('toolbar').hidden = !stage.tools.length;
+  $('node').max = d.mesh.count; $('node').value = state.node; $('node-out').textContent = `${state.node} / ${d.mesh.count}`;
+  $('element').max = d.mesh.n; $('element').value = state.element; $('element-out').textContent = `${state.element} / ${d.mesh.n}`;
+  $('playbar').hidden = !stage.time;
+  $('time').max = d.steps; $('time').value = state.k;
+  $('time-out').textContent = `t = ${fmt(d.times[state.k])} · level ${state.k} / ${d.steps}`;
+  $('play').textContent = state.playing ? 'Pause' : 'Play';
+  $('step-back').disabled = state.k === 0;
+  $('step-forward').disabled = state.k === d.steps;
+
+  const key = `${state.version}|${stage.id}`;
+  if (key !== formulaKey) {
+    formulaKey = key;
+    const box = $('formulas');
+    box.innerHTML = stage.formulas(d).map((f) => `<div>\\[${esc(f)}\\]</div>`).join('');
+    if (window.MathJax?.typesetPromise) window.MathJax.typesetPromise([box]).catch(() => {});
+  }
+  chart($('chart-a'), null); chart($('chart-b'), null);
+  $('legend').innerHTML = ''; $('details').innerHTML = ''; $('probe').textContent = '';
+  $('surface').hidden = stage.id !== 'surface';
+  stage.draw(d);
+}
+
+/* ---------- 5. OYNATMA VE OLAYLAR ---------- */
+function stop() { clearTimeout(timer); timer = null; state.playing = false; }
+function tick() {
+  clearTimeout(timer);
+  if (!state.playing) return;
+  timer = setTimeout(() => {
+    state.k = lib.data.nextFrame(state.data, state.k);
+    if (state.k >= state.data.steps) state.playing = false;
+    render();
+    tick();
+  }, TICK_MS / state.speed);
+}
+function goToStage(i) {
+  state.stage = Math.max(0, Math.min(STAGES.length - 1, i));
+  if (!STAGES[state.stage].time) stop();
+  render();
+}
+const readForm = () => ({
+  L: $('f-L').value, n: $('f-n').value, p: $('f-p').value, alpha: $('f-alpha').value, rhoCp: $('f-rhoCp').value, theta: $('f-theta').value,
+  dt: $('f-dt').value, tEnd: $('f-tEnd').value, T0: $('f-T0').value,
+  left: { type: $('f-left-type').value, h: $('f-left-h').value, value: $('f-left-value').value },
+  right: { type: $('f-right-type').value, h: $('f-right-h').value, value: $('f-right-value').value }
+});
+/* Neden düğmeyle: uzun koşu birkaç saniye sürebilir; her tuş vuruşunda yeniden hesaplanmaz. Hata olursa önceki sonuç
+   "eski" diye işaretli kalır, yeni problemin sonucuymuş gibi gösterilmez. */
+function run(event) {
+  event.preventDefault();
+  stop();
+  $('error').textContent = '';
+  $('run').disabled = true; $('run').textContent = 'Computing…';
+  setTimeout(() => {
+    try {
+      if (!lib) throw new Error('The solver files have not loaded yet. Open this page through server.py.');
+      const data = lib.data.simulate(readForm());
+      const first = !state.data;
+      Object.assign(state, { data, version: state.version + 1, stale: false, k: 0, node: Math.min(data.mesh.count, Math.floor(data.mesh.count / 2) + 1), element: 1 });
+      if (first) state.stage = 0;
+    } catch (e) {
+      $('error').textContent = e.message;
+      state.stale = !!state.data;
+    }
+    $('run').disabled = false; $('run').textContent = 'Run simulation';
+    render();
+  }, 20);
+}
+
+$('form').addEventListener('submit', run);
+$('form').addEventListener('input', () => { if (state.data) { state.stale = true; stop(); } render(); });
+$('stages').addEventListener('click', (e) => { const b = e.target.closest('[data-stage]'); if (b) goToStage(Number(b.dataset.stage)); });
+$('prev-stage').addEventListener('click', () => goToStage(state.stage - 1));
+$('next-stage').addEventListener('click', () => goToStage(state.stage + 1));
+$('play').addEventListener('click', () => {
+  if (state.playing) { stop(); render(); return; }
+  if (state.k >= state.data.steps) state.k = 0;
+  state.playing = true;
+  render();
+  tick();
+});
+$('step-back').addEventListener('click', () => { stop(); state.k = Math.max(0, state.k - 1); render(); });
+$('step-forward').addEventListener('click', () => { stop(); state.k = Math.min(state.data.steps, state.k + 1); render(); });
+$('reset-time').addEventListener('click', () => { stop(); state.k = 0; render(); });
+$('time').addEventListener('input', (e) => { stop(); state.k = Number(e.target.value); render(); });
+$('speed').addEventListener('change', (e) => { state.speed = Number(e.target.value); if (state.playing) tick(); });
+$('node').addEventListener('input', (e) => { state.node = Number(e.target.value); render(); });
+$('element').addEventListener('input', (e) => { state.element = Number(e.target.value); render(); });
+for (const [id, key] of [['show-mesh', 'showMesh'], ['show-nodes', 'showNodes'], ['show-parts', 'showParts']])
+  $(id).addEventListener('change', (e) => { state[key] = e.target.checked; render(); });
+$('reset-camera').addEventListener('click', () => view3d?.resetCamera());
+$('stage-body').addEventListener('click', (e) => {
+  const node = e.target.closest('[data-node]'), element = e.target.closest('[data-element]');
+  if (node) { state.node = Number(node.dataset.node); render(); }
+  else if (element) { state.element = Number(element.dataset.element); render(); }
+});
+document.querySelectorAll('[data-theme-choice]').forEach((b) => b.addEventListener('click', () => {
+  state.theme = b.dataset.themeChoice;
+  try { if (state.theme === 'auto') localStorage.removeItem('fem-theme'); else localStorage.setItem('fem-theme', state.theme); } catch (e) { /* depolama kapalı olabilir */ }
+  render();
+}));
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', render);
+window.addEventListener('resize', render);
+
+render();
+loadLibraries().then((loaded) => { lib = loaded; }).catch((e) => { $('error').textContent = `The solver could not be loaded (${e.message}). Start server.py and open http://localhost:8000/transient.html.`; });
+})();

@@ -5,6 +5,9 @@
 #   node tests_sim.js                                (FEM Simulation paneli ve fem_sim.js)
 #   python3 verification/run_verification.py --full (bağımsız doğrulama, n = 4…32)
 #   python3 verification/run_corpus.py               (80 vakalık girdi korpusu + scikit-fem bağımsız referansı)
+#   node tests_transient.js                          (zamana bağlı ısı çekirdeği, transient_core.js)
+#   python3 tests_transient.py                       (aynı çekirdek ↔ verification/transient_ref.py bağımsız referansı)
+#   node tests_transient_ui.js                       (Time Dependent sayfasının veri katmanı, transient_data.js)
 # Herhangi biri sıfırdan farklı çıkış kodu verirse iş başarısız olur.
 name: CI
 
@@ -81,6 +84,15 @@ jobs:
       # Bir vaka FAIL ise iş başarısız olur; rapor her durumda yüklenir (başarısızlık sessizce kaybolmasın).
       - name: Girdi korpusu ve scikit-fem doğrulaması
         run: python verification/run_corpus.py
+
+      # Zamana bağlı ısı modülü (statik çözücü testlerinden sonra). Ek bağımlılık yok: JS testleri yalnız Node ister;
+      # Python referansı mpmath kullanır (requirements.txt'teki sympy ile gelir) ve çekirdeği node ile çalıştırır.
+      - name: Zamana bağlı çekirdek testleri (tests_transient.js)
+        run: node tests_transient.js
+      - name: Zamana bağlı bağımsız referans testleri (tests_transient.py)
+        run: python tests_transient.py
+      - name: Time Dependent veri katmanı testleri (tests_transient_ui.js)
+        run: node tests_transient_ui.js
 
       - name: Korpus raporunu sakla
         if: always()
