@@ -11,6 +11,10 @@
 #   python3 verification/transient_skfem.py          (zamana bağlı çekirdek ↔ scikit-fem + scipy ve analitik çözümler)
 #   node tests_transient_error.js                    (zamana bağlı hata ölçüleri ve yakınsama, transient_error.js)
 #   node tests_transient_teaching.js                 (hata ayrışımı, ağ × Δt keşfi ve yorum notları, transient_notes.js)
+#   node tests_transient_physics.js                  (malzeme, kaynak, akı, Robin, P4, sınır koşulu matrisi, enerji dengesi)
+#   python3 verification/transient_physics_skfem.py  (fiziksel biçim ↔ scikit-fem + scipy)
+#   python3 tests_transient_sheet.py                 (zamana bağlı çözüm kâğıdı ↔ tarayıcı, LaTeX derlemesi, sunucu yolu)
+# Yerelde hepsi: python3 run_checks.py (bu listeyle uyumu da denetler)
 # Herhangi biri sıfırdan farklı çıkış kodu verirse iş başarısız olur.
 name: CI
 
@@ -92,6 +96,8 @@ jobs:
       # Python referansı mpmath kullanır (requirements.txt'teki sympy ile gelir) ve çekirdeği node ile çalıştırır.
       - name: Zamana bağlı çekirdek testleri (tests_transient.js)
         run: node tests_transient.js
+      - name: Zamana bağlı fizik ve sınır koşulu matrisi testleri (tests_transient_physics.js)
+        run: node tests_transient_physics.js
       - name: Zamana bağlı bağımsız referans testleri (tests_transient.py)
         run: python tests_transient.py
       - name: Time Dependent veri katmanı testleri (tests_transient_ui.js)
@@ -100,10 +106,14 @@ jobs:
       # yoksa betik atlamaz, başarısız olur.
       - name: Zamana bağlı scikit-fem doğrulaması (verification/transient_skfem.py)
         run: python verification/transient_skfem.py
+      - name: Zamana bağlı fiziksel biçimin scikit-fem doğrulaması (verification/transient_physics_skfem.py)
+        run: python verification/transient_physics_skfem.py
       - name: Zamana bağlı hata ve yakınsama testleri (tests_transient_error.js)
         run: node tests_transient_error.js
       - name: Hata öğretim katmanı testleri (tests_transient_teaching.js)
         run: node tests_transient_teaching.js
+      - name: Zamana bağlı çözüm kâğıdı testleri (tests_transient_sheet.py)
+        run: python tests_transient_sheet.py
 
       - name: Korpus raporunu sakla
         if: always()

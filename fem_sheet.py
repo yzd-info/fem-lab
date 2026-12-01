@@ -84,8 +84,11 @@ IVP_COARSE_DETAIL = ("the continuous problem has a unique solution (linear initi
                      "conditioned: the mesh is too coarse for this solution (for an oscillatory solution ωh must be small; ωh < 2√3 for p = 1). Increase n or p.")
 
 
-def parse(text, label):
-    """'2x^2 + sin(pi*x)' → SymPy. Tarayıcıdaki ayrıştırıcıyla aynı kurallar: ^ üs, örtük çarpım (2x), ondalıklar tam kesir."""
+def parse(text, label, extra=None):
+    """'2x^2 + sin(pi*x)' → SymPy. Tarayıcıdaki ayrıştırıcıyla aynı kurallar: ^ üs, örtük çarpım (2x), ondalıklar tam kesir.
+    extra: {ad: sembol} ek değişkenler (yalnız zamana bağlı modül 't' için verir). Beyaz liste mantığı aynıdır: yalnız
+    NAMES ve çağıranın KODDA verdiği adlar kabul edilir; verilmezse davranış değişmez."""
+    names = {**NAMES, **(extra or {})}
     text = (str(text) if text is not None else '').strip().lower() or '0'
     if re.search(r'\d\.?e[+-]?\d', text):        # "1e-8" = 1·e − 8 okunurdu (e Euler sayısı): sessizce yanlış katsayı
         raise UserError(f'{label}: scientific notation (e.g. 1e-8) is not supported; "e" is Euler\'s number. Write 10^-8 instead.')
@@ -93,16 +96,16 @@ def parse(text, label):
     for token in re.findall(r"\d+\.?\d*|\.\d+|[a-z]+|\S", text):
         is_number = token[0].isdigit() or (token[0] == '.' and len(token) > 1)
         is_name = token.isalpha()
-        if is_name and token not in NAMES:
+        if is_name and token not in names:
             raise UserError(f'{label}: unknown symbol "{token}"')
         if not (is_number or is_name or token in list('+-*/^()')):
             raise UserError(f'{label}: unexpected symbol "{token}"')
         if previous_is_operand and (is_number or is_name or token == '('):
             out.append('*')                                   # örtük çarpım: 2x, 3sin(x), (x+1)(x-1)
         out.append(f"Rational('{token}')" if is_number else '**' if token == '^' else token)
-        previous_is_operand = is_number or token == ')' or token in ('x', 'pi', 'e')
+        previous_is_operand = is_number or token == ')' or token in ('x', 'pi', 'e') or token in (extra or {})
     try:
-        return sp.sympify(eval(''.join(out), {'__builtins__': {}}, {**NAMES, 'Rational': sp.Rational}))
+        return sp.sympify(eval(''.join(out), {'__builtins__': {}}, {**names, 'Rational': sp.Rational}))
     except Exception:
         raise UserError(f'{label}: the expression could not be read')
 
@@ -1540,7 +1543,8 @@ UNICODE_TEX = {'≤': '\\le', '≥': '\\ge', '≠': '\\ne', '≈': '\\approx', '
                '∞': '\\infty', 'λ': '\\lambda', 'α': '\\alpha', 'β': '\\beta', 'γ': '\\gamma', 'δ': '\\delta', 'φ': '\\varphi',
                'π': '\\pi', '−': '-', '×': '\\times', '→': '\\to', '·': '\\cdot', '²': '^{2}', '³': '^{3}', '₀': '_{0}', '₁': '_{1}',
                '′': "'", 'ₚ': '_{p}', 'ᵖ': '^{p}', 'ₗ': '_{l}', 'ₑ': '_{e}', 'ₖ': '_{k}', 'ᵢ': '_{i}', 'ⱼ': '_{j}',
-               **{chr(0x2082 + k): f'_{{{k + 2}}}' for k in range(8)}, '≡': '\\equiv', '≢': '\\not\\equiv', '⇒': '\\Rightarrow', '∫': '\\int', 'χ': '\\chi', 'Ω': '\\Omega'}
+               **{chr(0x2082 + k): f'_{{{k + 2}}}' for k in range(8)}, '≡': '\\equiv', '≢': '\\not\\equiv', '⇒': '\\Rightarrow', '∫': '\\int', 'χ': '\\chi', 'Ω': '\\Omega',
+               'ρ': '\\rho', 'θ': '\\theta', 'Δ': '\\Delta', '∂': '\\partial', '…': '\\ldots'}
 
 
 def build_tex(text):
@@ -1695,7 +1699,10 @@ def exact_only(data):
 def main():
     payload = json.load(sys.stdin)
     try:
-        if payload.get('mode') == 'exact':
+        if payload.get('module') == 'transient':        # zamana bağlı ısı kâğıdı: aynı sunucu yolu, aynı biçim ve .tex üreticisi
+            import transient_sheet
+            output, code = transient_sheet.make_sheet(payload, payload.get('symbolic', True)), 0
+        elif payload.get('mode') == 'exact':
             output, code = exact_only(payload), 0
         else:
             output, code = make_sheet(payload, payload.get('symbolic', True)), 0

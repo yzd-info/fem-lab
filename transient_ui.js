@@ -3,7 +3,7 @@
    Hesap yapmaz: bütün sayılar transient_data.js'ten (o da çözücüden) gelir. Her kontrol yalnız `state`'i değiştirir ve
    render() çağırır (statik sayfadaki kuralın aynısı).
    BÖLÜM HARİTASI: 1. durum ve yardımcılar · 2. SVG grafiği · 3. aşamalar (3b. hata ve yakınsama; öğretim katmanı: ayrışım,
-   mertebe inceleyici, ağ × Δt keşfi, notlar) · 4. çizim döngüsü ·
+   mertebe inceleyici, ağ × Δt keşfi, notlar · 3c. ısı dengesi · 3d. keşif · 3e. çözüm kâğıdı) · 4. çizim döngüsü ·
    5. oynatma ve olaylar
    ===================================================================== */
 (function () {
@@ -17,7 +17,11 @@ const state = {
   showMesh: true, showNodes: true, showParts: false, theme: 'auto',
   exactText: '', report: null, reportBusy: false, norm: 'l2',
   curves: { total: true, time: true, space: true }, referenceOpen: false,
-  grid: null, gridBusy: false, gridCell: null, pair: { space: null, time: null }, orderOpen: false
+  grid: null, gridBusy: false, gridCell: null, pair: { space: null, time: null }, orderOpen: false,
+  form: null,                      // ekrandaki koşunun form metni (kâğıt bu koşuyu yazar, sonradan değiştirilen kutuları değil)
+  camera: 'space', picked: null,   // 3B görünüm ve yüzeyde son tıklanan nokta
+  compare: 'degree', comparison: null, compareBusy: false,
+  sheet: null, sheetBusy: false, sheetError: '', sheetStep: 0
 };
 try { const t = localStorage.getItem('fem-theme'); if (t === 'light' || t === 'dark') state.theme = t; } catch (e) { /* depolama kapalı olabilir */ }
 
@@ -129,23 +133,43 @@ function vectorTable(title, vectors, headers, rows) {
 }
 const windowNote = (d, rows) => (rows.length < d.mesh.count ? `<p class="hint">Showing rows and columns ${rows[0] + 1}–${rows.at(-1) + 1} of ${d.mesh.count}; move the element slider to pan.</p>` : '');
 const bcText = (d, side) => {
-  const bc = d.pb[side], tex = d.spec.tex[side], x = side === 'left' ? '0' : 'L';
+  const bc = d.pb[side], tex = d.spec.tex[side], x = side === 'left' ? '0' : 'L', k = d.spec.model === 'material' ? 'k' : '\\alpha';
   if (bc.type === 'dirichlet') return `T(${x}, t) = ${tex}`;
-  if (bc.type === 'insulated') return `\\dfrac{\\partial T}{\\partial x}(${x}, t) = 0`;
-  return `-K\\dfrac{\\partial T}{\\partial n} = h\\,(T - T_\\infty),\\quad h = ${texNumber(bc.h)},\\; T_\\infty = ${tex}\\quad (x = ${x})`;
+  if (bc.type === 'insulated') return `\\dfrac{\\partial T}{\\partial x}(${x}, t) = 0 \\quad (\\text{insulated})`;
+  if (bc.type === 'flux') return `k\\dfrac{\\partial T}{\\partial n} = q(t) = ${tex} \\quad (x = ${x};\\ q > 0 \\text{ heats the rod})`;
+  return `-k\\dfrac{\\partial T}{\\partial n} = h\\,(T - T_\\infty),\\quad h = ${texNumber(bc.h)},\; T_\\infty = ${tex}\\quad (x = ${x})`;
 };
-const bcShort = (d, side) => ({ dirichlet: 'T prescribed', convection: 'convection', insulated: 'insulated' }[d.pb[side].type]);
+const bcShort = (d, side) => ({ dirichlet: 'T prescribed', convection: 'convection', insulated: 'insulated', flux: 'heat flux' }[d.pb[side].type]);
 const alphaTex = (d) => (d.pb.alpha.every((a) => a === d.pb.alpha[0]) ? `\\alpha = ${texNumber(d.pb.alpha[0])}`
   : `\\alpha^{(e)} = (${d.pb.alpha.length > 8 ? [...d.pb.alpha.slice(0, 4).map(texNumber), '\\dots', texNumber(d.pb.alpha.at(-1))].join(',\\ ') : d.pb.alpha.map(texNumber).join(',\\ ')})`);
+const isMaterial = (d) => d.spec.model === 'material';
+const materialTex = (d) => d.spec.tex.layers.map((layer) =>
+  `${d.spec.tex.layers.length > 1 ? `${texNumber(layer.from)} < x < ${texNumber(layer.to)}:\\quad ` : ''}k = ${layer.k},\\quad \\rho = ${layer.rho},\\quad c_p = ${layer.cp}`);
+const sourceTex = (d) => {
+  if (!d.pb.source) return [];
+  const parts = d.spec.tex.sourceParts;
+  if (parts.length === 1) return [`Q(x, t) = ${parts[0]}`];
+  return d.spec.tex.layers.map((layer, i) => `${texNumber(layer.from)} < x < ${texNumber(layer.to)}:\\quad Q = ${parts[i]}`);
+};
+const equationTex = (d) => {
+  const Q = d.pb.source ? (isMaterial(d) ? ' + Q(x,t)' : ' + \\dfrac{Q(x,t)}{\\rho c_p}') : '';
+  return isMaterial(d) ? `\\rho c_p\\,\\frac{\\partial T}{\\partial t} = \\frac{\\partial}{\\partial x}\\Big(k\\,\\frac{\\partial T}{\\partial x}\\Big)${Q}`
+    : `\\frac{\\partial T}{\\partial t} = \\frac{\\partial}{\\partial x}\\Big(\\alpha\\,\\frac{\\partial T}{\\partial x}\\Big)${Q}`;
+};
+/* Enerji ve güç adları biçime göre: α biçiminde büyüklükler ρc_p'ye bölünmüştür; fiziksel birim iddia edilmez. */
+const energyNames = (d) => (isMaterial(d)
+  ? { E: '∫ρc_p T_h dx', energy: 'stored energy ∫ρc_p T_h dx (per unit cross-section)', power: 'heat rate (per unit cross-section)', flux: 'heat flux −k ∂T_h/∂x (positive in +x)' }
+  : { E: '∫T_h dx', energy: '∫T_h dx (stored energy ÷ ρc_p)', power: 'heat rate ÷ ρc_p', flux: '−α ∂T_h/∂x (heat flux ÷ ρc_p, positive in +x)' });
 
 /* ---------- 3. AŞAMALAR ----------
    Her aşama: başlık, kısa metin, formüller (yalnız aşama/veri değişince dizilir), gösterdiği araçlar ve draw().
    time: oynatma çubuğunun görünüp görünmeyeceği (zamandan bağımsız aşamalarda gizlenir). */
 const STAGES = [
   { id: 'problem', name: 'Problem', title: 'The initial–boundary value problem', time: false, tools: [],
-    text: 'The storage term ∂T/∂t is the rate of change of temperature; the diffusion term spreads heat from warmer to colder regions. There is no heat source. One initial condition and one condition at each end close the problem.',
-    formulas: (d) => [`\\underbrace{\\frac{\\partial T}{\\partial t}}_{\\text{storage}} - \\underbrace{\\alpha\\,\\frac{\\partial^2 T}{\\partial x^2}}_{\\text{diffusion}} = 0,\\qquad 0 < x < L = ${texNumber(d.pb.L)},\\quad 0 < t \\le ${texNumber(d.times[d.steps])}`,
-      `${alphaTex(d)}`, `T(x, 0) = ${d.spec.tex.T0}`, bcText(d, 'left'), bcText(d, 'right'), ...(d.spec.usesRhoCp ? [`\\rho c_p = ${texNumber(d.pb.rhoCp)},\\qquad \\bar h = h/\\rho c_p`] : [])],
+    text: (d) => `The storage term is the rate at which heat is stored; the diffusion term moves heat from warmer to colder regions${d.pb.source ? '; the source Q adds (Q > 0) or removes heat inside the rod' : ' (there is no heat source in this problem)'}. One initial condition and one condition at each end close the problem. Sign convention: n is the outward normal and q = k ∂T/∂n is the heat flux into the rod.`,
+    formulas: (d) => [`${equationTex(d)},\\qquad 0 < x < L = ${texNumber(d.pb.L)},\\quad 0 < t \\le ${texNumber(d.times[d.steps])}`,
+      ...(isMaterial(d) ? materialTex(d) : [alphaTex(d)]), ...sourceTex(d), `T(x, 0) = ${d.spec.tex.T0}`, bcText(d, 'left'), bcText(d, 'right'),
+      ...(d.spec.usesRhoCp ? [`\\rho c_p = ${texNumber(d.pb.rhoCp)}\\quad (\\text{physical } h,\\ q,\\ Q \\text{ are divided by it})`] : [])],
     draw() {} },
 
   { id: 'domain', name: 'Domain', title: 'Domain, boundary and initial conditions', time: false, tools: ['mesh', 'nodes'],
@@ -172,7 +196,9 @@ const STAGES = [
       chart($('chart-a'), { height: 170, noAxes: true, x: [-0.03 * d.pb.L, 1.03 * d.pb.L], y: [0, 1], title: 'finite element mesh', rects, texts,
         dots: mesh.x.map((x, j) => ({ x, y: 0.5, color: 'var(--ink)', hollow: j % mesh.p !== 0, r: mesh.count > 65 ? 2 : 4, title: `node ${j + 1}, x = ${fmt(x)}` })) });
       const nodes = mesh.connectivity[state.element - 1];
-      $('details').innerHTML = `<div class="table-wrap"><table class="plain"><caption class="hint">Element ${state.element}: [${fmt((state.element - 1) * mesh.h)}, ${fmt(state.element * mesh.h)}], α = ${fmt(d.pb.alpha[state.element - 1])}</caption><tr><th>local node i</th>${nodes.map((_, i) => `<th>${i + 1}</th>`).join('')}</tr><tr><td>global node j</td>${nodes.map((I) => `<td>${I + 1}</td>`).join('')}</tr><tr><td>x_j</td>${nodes.map((I) => `<td>${fmt(mesh.x[I])}</td>`).join('')}</tr></table></div>`;
+      const own = d.result.elements[state.element - 1];
+      const material = isMaterial(d) ? `${d.pb.layers.length > 1 ? `layer ${own.layer + 1}, ` : ''}${own.constant ? '' : 'at the element midpoint '}k = ${fmt(own.k)}, ρc_p = ${fmt(own.c)}` : `α = ${fmt(d.pb.alpha[state.element - 1])}`;
+      $('details').innerHTML = `<div class="table-wrap"><table class="plain"><caption class="hint">Element ${state.element}: [${fmt((state.element - 1) * mesh.h)}, ${fmt(state.element * mesh.h)}], ${material}</caption><tr><th>local node i</th>${nodes.map((_, i) => `<th>${i + 1}</th>`).join('')}</tr><tr><td>global node j</td>${nodes.map((I) => `<td>${I + 1}</td>`).join('')}</tr><tr><td>x_j</td>${nodes.map((I) => `<td>${fmt(mesh.x[I])}</td>`).join('')}</tr></table></div>`;
     } },
 
   { id: 'basis', name: 'Basis', title: 'Global basis functions', time: false, tools: ['node', 'mesh', 'nodes'],
@@ -200,14 +226,21 @@ const STAGES = [
     } },
 
   { id: 'space', name: 'Space system', title: 'Spatially discretized system', time: true, tools: ['element'],
-    text: 'Weighting the equation with each N_i and integrating the diffusion term by parts turns the partial differential equation into N ordinary differential equations in time. M measures storage, K diffusion; convection adds H on the boundary diagonal and F on the right-hand side.',
-    formulas: () => ['M\\,\\dot T + (K + H)\\,T = F(t),\\qquad M_{ij} = \\int_0^L N_i N_j\\,dx,\\qquad K_{ij} = \\int_0^L \\alpha\\, N_i\' N_j\'\\,dx \\qquad (\\text{3.101, 3.109–3.111})'],
+    text: 'Weighting the equation with each N_i and integrating the diffusion term by parts once turns the partial differential equation into N ordinary differential equations in time. The boundary term of that integration is where the flux and convection conditions enter. M measures storage, K diffusion; convection adds H on the boundary diagonal; the source, convection and prescribed flux form the load F. If the coefficients vary, the integrals are evaluated with Gauss quadrature.',
+    formulas: (d) => {
+      const c = isMaterial(d) ? '\\rho c_p\\, ' : '', k = isMaterial(d) ? 'k' : '\\alpha', over = isMaterial(d) ? '' : '/\\rho c_p';
+      return [`\\int_0^L ${c}v\\,\\frac{\\partial T}{\\partial t}\\,dx + \\int_0^L ${k}\\, v'\\,\\frac{\\partial T}{\\partial x}\\,dx = ${d.pb.source ? `\\int_0^L v\\,Q${over}\\,dx + ` : ''}\\Big[v\\,${k}\\,\\frac{\\partial T}{\\partial n}\\Big]_{x=0} + \\Big[v\\,${k}\\,\\frac{\\partial T}{\\partial n}\\Big]_{x=L}`,
+        'M\\,\\dot T + (K + H)\\,T = F(t)\\qquad (\\text{3.101, 3.113})',
+        `M_{ij} = \\int_0^L ${c}N_i N_j\\,dx,\\qquad K_{ij} = \\int_0^L ${k}\\, N_i' N_j'\\,dx,\\qquad H_{bb} = h${over}\\ (\\text{convective end } b)`,
+        `F_i = ${d.pb.source ? `\\int_0^L N_i\\,Q${over}\\,dx + ` : ''}\\delta_{ib}\\,\\big(h\\,T_\\infty \\text{ or } q\\big)${over}`];
+    },
     draw(d) {
       const r = d.result, element = r.elements[state.element - 1], local = element.nodes.map((_, i) => i), rows = lib.data.matrixWindow(d.mesh.count, state.element, d.mesh.p);
       const F = lib.data.stepSystemAt(d, Math.min(state.k, d.steps - 1))[state.k === d.steps ? 'F1' : 'F0'];
       const hasH = r.H.some((row) => row.some((v) => v !== 0));
+      const quadrature = r.quadrature.source || r.quadrature.matrix ? `<p class="hint">Quadrature check (more integration points): relative change of the element matrices ${r.quadrature.matrix.toExponential(1)}, of the source load ${r.quadrature.source.toExponential(1)}.</p>` : '';
       $('details').innerHTML = `<p class="hint">Element ${state.element} matrices (rows and columns are local nodes):</p><div class="matrices">${matrixTable(`M^(${state.element})`, element.M, local, local, local)}${matrixTable(`K^(${state.element})`, element.K, local, local, local)}</div>
-        <p class="hint" style="margin-top:12px">Assembled system; the highlighted block receives the contribution of element ${state.element}:</p><div class="matrices">${matrixTable('M', r.M, rows, rows, element.nodes)}${matrixTable('K', r.K, rows, rows, element.nodes)}${hasH ? matrixTable('H (boundary convection)', r.H, rows, rows) : ''}${vectorTable(`F(t = ${fmt(d.times[state.k])})`, [F], ['F'], rows)}</div>${windowNote(d, rows)}`;
+        <p class="hint" style="margin-top:12px">Assembled system; the highlighted block receives the contribution of element ${state.element}:</p><div class="matrices">${matrixTable('M', r.M, rows, rows, element.nodes)}${matrixTable('K', r.K, rows, rows, element.nodes)}${hasH ? matrixTable('H (boundary convection)', r.H, rows, rows) : ''}${vectorTable(`F(t = ${fmt(d.times[state.k])})`, [F], ['F'], rows)}</div>${windowNote(d, rows)}${quadrature}`;
     } },
 
   { id: 'time', name: 'Time scheme', title: 'Time discretization: the θ-method', time: true, tools: ['element'],
@@ -232,8 +265,8 @@ const STAGES = [
       legend([{ color: 'var(--c-fem)', text: 'T_h at the selected level' }, { color: 'var(--c-mesh)', style: 'dashed', text: 'T_h at t = 0' }, { color: 'var(--c-ref)', text: 'history of the selected node' }]);
     } },
 
-  { id: 'surface', name: 'Space–time', title: 'Space–time surface', time: true, tools: ['mesh', 'nodes', 'camera'],
-    text: 'Height is temperature over position x and time t. Thin lines along x are computed time levels; the red line is the selected level with its nodes. The coloured facets between levels are a linear fill for display only. Drag to rotate, scroll to zoom.',
+  { id: 'surface', name: 'Space–time', title: 'Space–time surface', time: true, tools: ['node', 'mesh', 'nodes', 'camera'],
+    text: 'Height and colour are temperature over position x and time t. Thin lines along x are computed time levels; the red line is the selected level with its nodes; the dark line along t follows the selected node. The facets between levels are a linear fill for display only. Drag to rotate, scroll to zoom, click the surface to select that time level and read the computed value there.',
     formulas: () => [],
     draw(d) { drawSurface(d); } },
 
@@ -254,13 +287,29 @@ const STAGES = [
         <tr><td>critical time step Δt_cr = 2/((1−2θ)λ_max)</td><td>${limited ? fmt(s.dtCritical) : 'none'}</td></tr>
         <tr><td>Δt used</td><td>${fmt(d.pb.dt)}</td></tr><tr><td>linear stability</td><td>${verdict}</td></tr></table></div>
         <p class="hint">Stability is not accuracy: it does not exclude oscillations (for example θ = 1/2 with a large Δt, or a very small Δt with the consistent mass matrix), and it says nothing about the discretization error.</p>
-        ${d.result.warnings.length ? `<ul class="warnings">${d.result.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}`;
+        ${(() => { const o = lib.data.stiffOscillation(d), list = [...d.result.warnings, ...(o && d.pb.dt <= d.result.stability.dtCritical ? [`${oscillationNote(o)} Stable, but values and fluxes can oscillate in time.`] : [])];
+          return list.length ? `<ul class="warnings">${list.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''; })()}`;
     } },
+
+  { id: 'heat', name: 'Heat balance', title: 'Heat flux and energy balance', time: true, tools: ['mesh'],
+    text: 'Where does the heat come from and where does it go? The stored energy changes only by the source and by the heat entering through the two ends. At a prescribed-temperature end the entering flux is recovered from the equation of that node (consistent flux); it is usually much more accurate than the derivative k ∂T_h/∂n.',
+    formulas: (d) => [`E^{n+1} - E^{n} = \\Delta t\\,\\big(S + q_0 + q_L\\big)_\\theta,\\qquad E = ${isMaterial(d) ? '\\int_0^L \\rho c_p T_h\\,dx' : '\\int_0^L T_h\\,dx'},\\qquad (\\cdot)_\\theta = \\theta(\\cdot)^{n+1} + (1-\\theta)(\\cdot)^{n}`],
+    draw(d) { drawHeat(d); } },
+
+  { id: 'explore', name: 'Explore', title: 'Compare: one setting at a time', time: false, tools: ['compare'],
+    text: 'Each comparison runs the same problem again with one setting changed and overlays the temperatures at the final time. A difference between two runs is not an error measurement; accuracy is measured in the Error stage.',
+    formulas: () => [],
+    draw(d) { drawExplore(d); } },
 
   { id: 'error', name: 'Error', title: 'Error and convergence', time: false, tools: ['norm'],
     text: 'How accurate is the computed solution at the final time, and how fast does the error decrease when the mesh or the time step is refined? Errors are integrated over the elements, not only compared at the nodes.',
     formulas: () => ['\\|e\\|_{L^2} = \\Big(\\int_0^L e^2\\,dx\\Big)^{1/2},\\qquad |e|_{H^1} = \\Big(\\int_0^L \\big(\\partial_x e\\big)^2 dx\\Big)^{1/2},\\qquad \\text{observed order } r = \\frac{\\log(e_1/e_2)}{\\log(s_1/s_2)},\\; s = h \\text{ or } \\Delta t'],
-    draw(d) { drawError(d); } }
+    draw(d) { drawError(d); } },
+
+  { id: 'sheet', name: 'Solution sheet', title: 'Written solution sheet', time: false, tools: [],
+    text: 'The full derivation for this run, from the physical problem to the numbers: weak form, boundary terms, basis functions, element matrices, assembly, θ-scheme, the linear system of the step you choose, results, heat balance and checks. It is computed on the server by a second implementation (Python, SymPy) and compared with the browser solution.',
+    formulas: () => [],
+    draw(d) { drawSheet(d); } }
 ];
 
 /* 3B: Three.js ve transient3d.js yalnız bu aşama ilk açıldığında yüklenir; yüklenemezse (ağ ya da WebGL yok) neden yazılır,
@@ -272,7 +321,7 @@ function drawSurface(d) {
     if (view3dLoading) return;
     view3dLoading = true;
     $('details').innerHTML = '<p class="hint">Loading the 3D view…</p>';
-    import('./transient3d.js').then(({ createSurface3D }) => { view3d = createSurface3D($('surface')); })
+    import('./transient3d.js').then(({ createSurface3D }) => { view3d = createSurface3D($('surface'), { onPick: pickSurface }); })
       .catch((e) => { view3dError = e.message; })
       .finally(() => { view3dLoading = false; render(); });
     return;
@@ -283,9 +332,177 @@ function drawSurface(d) {
   }
   view3d.update({ key: `${state.version}|${state.theme}|${matchMedia('(prefers-color-scheme: dark)').matches}|${state.showMesh}`, surf: surfaceCache.surf, geometry: surfaceCache.geometry,
     curve: lib.data.curve(d, state.k, 2 * d.mesh.p + 1), nodes: state.showNodes ? lib.data.nodalPoints(d, state.k) : [], time: d.times[state.k], showMesh: state.showMesh,
+    nodeColumn: 2 * (state.node - 1), camera: state.camera,
     labels: { x: [0, d.pb.L].map(fmt), t: [0, d.times[d.steps]].map(fmt), T: [d.range.lo, d.range.hi].map(fmt) } });
   const { surf } = surfaceCache;
-  $('details').innerHTML = `<p class="hint">${surf.subsampled ? `Surface rows: ${surf.levels.length} of the ${d.steps + 1} computed time levels (first and last included).` : `Surface rows: all ${surf.levels.length} computed time levels.`} The red section always shows exactly the level selected below.</p>`;
+  const picked = state.picked && state.picked.version === state.version
+    ? `<p class="read">Selected point: x = ${fmt(state.picked.x)}, t = ${fmt(d.times[state.k])} (level ${state.k}), T_h = ${fmt(lib.data.valueAt(d, state.k, state.picked.x))} — finite element value at a computed time level.</p>` : '';
+  $('legend').innerHTML = `<span>T = ${fmt(d.range.lo)}<i class="colorbar"></i>${fmt(d.range.hi)}</span><span><i style="border-color:var(--c-fem)"></i>selected time level</span><span><i style="border-color:var(--ink)"></i>history of node ${state.node}</span>`;
+  $('details').innerHTML = picked + `<p class="hint">${surf.subsampled ? `Surface rows: ${surf.levels.length} of the ${d.steps + 1} computed time levels (first and last included).` : `Surface rows: all ${surf.levels.length} computed time levels.`} The red section always shows exactly the level selected below.</p>`;
+}
+
+/* Yüzeyde tıklama: x doğrudan, t ise EN YAKIN HESAPLANMIŞ zaman düzeyi (ara zamanda değer üretilmez). */
+function pickSurface(x, t) {
+  const d = state.data;
+  stop();
+  state.k = d.times.reduce((best, time, k) => (Math.abs(time - t) < Math.abs(d.times[best] - t) ? k : best), 0);
+  state.picked = { x: Math.max(0, Math.min(d.pb.L, x)), version: state.version };
+  render();
+}
+
+/* ---------- 3c. ISI DENGESİ VE AKI ---------- */
+const oscillationNote = (o) => `Δt·λ_max = ${fmt(o.stiffness)}: the stiffest discrete mode is multiplied by ${fmt(o.factor)} in each step, so it changes sign from level to level.`;
+function drawHeat(d) {
+  const heat = lib.data.heatSeries(d), names = energyNames(d), totals = heat.totals, tEnd = d.times[d.steps];
+  const energies = heat.energy.map((q) => q.E), powers = heat.power.flatMap((q) => [q.source, q.left, q.right, 0]);
+  chart($('chart-a'), { height: 220, x: [0, tEnd], y: pad({ lo: Math.min(...energies), hi: Math.max(...energies) }), xLabel: 't', yLabel: names.E,
+    lines: [{ pts: heat.energy.map((q) => [q.t, q.E]), color: 'var(--c-fem)' }],
+    dots: [{ x: d.times[state.k], y: heat.energy[state.k].E, color: 'var(--c-fem)', r: 5, title: `${names.E} = ${fmt(heat.energy[state.k].E)}` }] });
+  const series = [['source', 'var(--c-input)', 'source ∫Q dx', '2 3'], ['left', 'var(--c-ref)', 'entering at x = 0', ''], ['right', 'var(--c-err)', 'entering at x = L', '7 4']];
+  chart($('chart-b'), { height: 220, x: [0, tEnd], y: pad({ lo: Math.min(...powers), hi: Math.max(...powers) }), xLabel: 't', yLabel: names.power,
+    lines: [{ pts: [[0, 0], [tEnd, 0]], color: 'var(--c-mesh)', width: 1, dash: '3 3' },
+      ...series.map(([key, color, , dash]) => ({ pts: heat.power.map((q) => [q.t, q[key]]), color, dash }))] });
+  const profile = lib.data.fluxProfile(d, state.k), values = profile.flatMap((seg) => seg.q);
+  chart($('chart-c'), { height: 220, x: [0, d.pb.L], y: pad({ lo: Math.min(0, ...values), hi: Math.max(0, ...values) }), xLabel: 'x', yLabel: names.flux, vlines: meshLines(d),
+    lines: profile.map((seg) => ({ pts: seg.x.map((x, i) => [x, seg.q[i]]), color: 'var(--c-basis)', width: 2.2 })) });
+  legend([...series.map(([, color, text]) => ({ color, text })), { color: 'var(--c-basis)', text: `flux profile at t = ${fmt(d.times[state.k])} (jumps at element ends belong to the finite element solution)` }]);
+
+  const row = (label, value) => `<tr><td>${esc(label)}</td><td>${fmt(value)}</td></tr>`;
+  const ends = lib.data.endFluxes(d, state.k);
+  const endTable = ends ? `<div class="table-wrap"><table class="plain"><caption class="hint">Heat entering at the ends during the step that ends at level ${state.k} (θ-weighted)</caption><tr><th>end</th><th>condition</th><th>used in the balance</th><th>derivative k ∂T_h/∂n</th></tr>${['left', 'right'].map((side) =>
+    `<tr><td>${side === 'left' ? 'x = 0' : 'x = L'}</td><td>${bcShort(d, side)}</td><td>${fmt(ends[side].consistent)}</td><td>${fmt(ends[side].direct)}</td></tr>`).join('')}</table></div>
+    <p class="hint">At a prescribed-temperature end the balance uses the consistent flux from the node equation; at other ends it uses the boundary condition itself. The two columns approach each other as the mesh is refined.</p>`
+    : '<p class="hint">Move to a later time level to see the end fluxes of a step.</p>';
+  const steady = lib.data.steady(d);
+  let steadyText;
+  if (steady.kind === 'unique') {
+    const gap = Math.max(...steady.T.map((v, i) => Math.abs(v - d.frames[d.steps][i])));
+    steadyText = `If the source and boundary data stayed as they are at t = ${fmt(tEnd)}, there would be exactly one steady state. Largest nodal difference between the computed T at t = ${fmt(tEnd)} and that steady state: ${fmt(gap)}.`;
+  } else if (steady.kind === 'none') steadyText = `Neither end fixes the temperature level. With the data frozen at t = ${fmt(tEnd)} the net heat input is ${fmt(steady.net)} ≠ 0, so the steady problem has no solution: the stored energy keeps changing. The time dependent problem itself is still uniquely solvable.`;
+  else if (steady.kind === 'family') {
+    const gap = Math.max(...steady.T.map((v, i) => Math.abs(v - d.frames[d.steps][i])));
+    steadyText = `Neither end fixes the temperature level and the net heat input at t = ${fmt(tEnd)} is zero, so the steady problem has solutions that differ by a constant; the initial energy and the heat supplied so far select the constant. No extra condition is imposed on the time dependent solution. Largest nodal difference from the steady state with the same stored energy: ${fmt(gap)}.`;
+  } else steadyText = 'The steady problem could not be solved reliably for these values.';
+  const oscillation = lib.data.stiffOscillation(d);
+  const oscillationText = oscillation ? `<ul class="warnings"><li>${oscillationNote(oscillation)} The flux profile of a single time level can therefore look wrong although the θ-weighted step values in the tables are smooth. To check, compare θ = 1 or a smaller Δt.</li></ul>` : '';
+  $('details').innerHTML = oscillationText + `<div class="table-wrap"><table class="plain"><caption class="hint">Totals from t = 0 to t = ${fmt(tEnd)}</caption>
+    ${row('change of stored energy E(t_end) − E(0)', totals.change)}${row('supplied by the source', totals.source)}${row('entered at x = 0', totals.left)}${row('entered at x = L', totals.right)}${row('balance residual (change − supplied)', totals.residual)}${row('largest relative residual of one step', totals.relative)}</table></div>
+    <p class="hint">The residual is an algebraic consistency check of the computed numbers (rounding level is expected). It says nothing about the discretization error.</p>
+    ${endTable}<h4>Steady state for the final data</h4><p class="read">${steadyText}</p>`;
+}
+
+/* ---------- 3d. KEŞİF ---------- */
+const VARIANT_STYLE = [['var(--c-ref)', ''], ['var(--c-fem)', '8 4'], ['var(--c-basis)', '2 3'], ['var(--c-err)', '10 3 2 3']];
+function drawExplore(d) {
+  const list = lib.data.comparisons(d);
+  if (!list.some((c) => c.id === state.compare)) state.compare = list[0].id;
+  $('compare').innerHTML = list.map((c) => `<option value="${c.id}" ${c.id === state.compare ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
+  $('run-compare').disabled = state.compareBusy || state.stale;
+  $('run-compare').textContent = state.compareBusy ? 'Computing…' : 'Run comparison';
+  const result = state.comparison;
+  if (!result || result.version !== state.version || result.id !== state.compare) {
+    $('details').innerHTML = `<p class="read">${esc(list.find((c) => c.id === state.compare).note)} Press “Run comparison” to compute it.</p>`;
+    return;
+  }
+  const good = result.variants.filter((v) => v.ok && Number.isFinite(v.difference));
+  const shown = good.filter((v) => !v.unstable);
+  const all = shown.flatMap((v) => [v.min, v.max]);
+  const style = (v) => VARIANT_STYLE[result.variants.indexOf(v) % VARIANT_STYLE.length];
+  chart($('chart-a'), { height: 320, x: [0, d.pb.L], y: pad({ lo: Math.min(...all), hi: Math.max(...all) }), xLabel: 'x', yLabel: `T_h(x, t = ${fmt(d.times[d.steps])})`, vlines: meshLines(d),
+    lines: shown.map((v) => ({ pts: v.points, color: style(v)[0], dash: style(v)[1], width: v.base ? 3 : 1.8 })) });
+  $('legend').innerHTML = shown.map((v) => `<span><i style="border-color:${style(v)[0]};border-top-style:${style(v)[1] ? 'dashed' : 'solid'}"></i>${esc(v.label)}${v.base ? ' (your run)' : ''}</span>`).join('');
+  $('details').innerHTML = `<p class="read">${esc(result.note)}</p><div class="table-wrap"><table class="plain"><tr><th>setting</th><th>min T</th><th>max T</th><th>max |difference| from your run</th><th>${esc(energyNames(d).E)} at t end</th><th>heat in at x = 0</th><th>heat in at x = L</th><th>source</th></tr>${result.variants.map((v) => {
+    if (!v.ok) return `<tr><td>${esc(v.label)}</td><td colspan="7">not computed: ${esc(v.reason)}</td></tr>`;
+    if (v.unstable) return `<tr><td>${esc(v.label)}</td><td colspan="7">unstable: Δt is above the limit Δt_cr = ${fmt(v.dtCritical)}; the values (largest |T| = ${fmt(Math.max(Math.abs(v.min), Math.abs(v.max)))}) are not drawn</td></tr>`;
+    return `<tr><td>${esc(v.label)}${v.base ? ' (your run)' : ''}</td><td>${fmt(v.min)}</td><td>${fmt(v.max)}</td><td>${v.base ? '—' : fmt(v.difference)}</td><td>${fmt(v.energy)}</td><td>${fmt(v.totals.left)}</td><td>${fmt(v.totals.right)}</td><td>${fmt(v.totals.source)}</td></tr>`;
+  }).join('')}</table></div><p class="hint">Curves are the finite element interpolation at the final time.</p>`;
+}
+function runCompare() {
+  const d = state.data, version = state.version, id = state.compare;
+  state.compareBusy = true;
+  render();
+  setTimeout(() => {
+    try { const result = lib.data.explore(d, id); if (state.version === version) state.comparison = { ...result, version }; }
+    catch (e) { $('error').textContent = e.message; }
+    state.compareBusy = false;
+    render();
+  }, 30);
+}
+
+/* ---------- 3e. ÇÖZÜM KÂĞIDI ----------
+   Statik sayfadaki yol ile aynıdır: sunucu (fem_sheet.py → transient_sheet.py) metni üretir, MathJax dizer; .tex aynı
+   metinden, PDF sunucuda aynı GİRDİDEN yeniden üretilen .tex'ten derlenir (istemci LaTeX göndermez). */
+const SERVER_HINT = 'The solution sheet needs the server: run "python3 server.py" in the project folder and open http://localhost:8000/transient.html.';
+const sheetPayload = () => ({ module: 'transient', form: state.form, exact: state.exactText, step: state.sheetStep });
+async function postJSON(path, payload) {
+  try { return await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }); }
+  catch { throw new Error(SERVER_HINT); }
+}
+function download(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  Object.assign(document.createElement('a'), { href: url, download: filename }).click();
+  URL.revokeObjectURL(url);
+}
+function renderMathText(container, text) {
+  container.replaceChildren();
+  for (const block of text.trim().split(/\n\s*\n/)) {
+    const heading = block.match(/^#+\s+(.*)/), element = document.createElement(heading ? 'h4' : 'p');
+    element.textContent = heading ? heading[1] : block;
+    container.append(element);
+  }
+  const ready = window.MathJax?.startup?.promise;                        // MathJax yüklenemediyse ham LaTeX görünür kalır
+  return ready ? ready.then(() => window.MathJax.typesetPromise([container])).catch(() => {}) : Promise.resolve();
+}
+function sheetCheckHtml(d, sheet) {
+  const check = lib.data.sheetCheck(d, sheet);
+  return `Cross-check (browser ↔ Python solution):<ul class="check-list">${check.map((item) => `<li class="${item.ok === false ? 'bad' : ''}">${item.ok === false ? '✗' : item.ok ? '✓' : '·'} ${esc(item.text)}</li>`).join('')}</ul>`;
+}
+function drawSheet(d) {
+  const current = state.sheet && state.sheet.version === state.version && state.sheet.step === state.sheetStep;
+  $('sheet-step').max = d.steps - 1;
+  if (document.activeElement !== $('sheet-step')) $('sheet-step').value = state.sheetStep;
+  $('sheet-generate').disabled = state.sheetBusy || state.stale;
+  $('sheet-generate').textContent = state.sheetBusy ? 'Computing…' : 'Generate solution sheet';
+  $('sheet-tex').disabled = !current;
+  $('sheet-pdf').disabled = !current || state.sheetBusy;
+  const old = state.sheet && state.sheet.version === state.version && !current;
+  $('sheet-status').textContent = state.sheetBusy ? 'Computing on the server (exact element integrals and an independent time march; long runs take longer)…'
+    : state.sheetError || (state.stale ? 'The inputs changed after this run: run the simulation again first.' : old ? 'The sheet below was made for another step; generate it again.' : '');
+  const visible = !!state.sheet && state.sheet.version === state.version;
+  $('derivation').hidden = !visible;
+  $('sheet-check').hidden = !visible;
+}
+async function generateSheet() {
+  const version = state.version, step = state.sheetStep, d = state.data;
+  state.sheetBusy = true; state.sheetError = '';
+  render();
+  try {
+    const response = await postJSON('api/sheet', sheetPayload());
+    const result = await response.json().catch(() => ({ error: SERVER_HINT }));
+    if (!response.ok) throw new Error(result.error || 'The solution sheet could not be generated.');
+    if (state.version === version) {
+      state.sheet = { ...result, version, step, payload: sheetPayload() };
+      $('sheet-check').innerHTML = sheetCheckHtml(d, result);
+      await renderMathText($('derivation'), result.text);
+    }
+  } catch (e) { state.sheetError = e.message; }
+  state.sheetBusy = false;
+  render();
+}
+async function downloadPdf() {
+  state.sheetBusy = true; state.sheetError = '';
+  render();
+  try {
+    const response = await postJSON('api/pdf', state.sheet.payload);
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || 'The PDF could not be generated.');
+    download(await response.blob(), 'fem-lab-transient-solution.pdf');
+  } catch (e) {
+    /* pdflatex yoksa statik sayfadaki gibi tarayıcının yazdır → "PDF olarak kaydet" yolu açılır. */
+    state.sheetError = `${e.message} Use the browser’s print dialog and choose “Save as PDF”.`;
+    window.print();
+  }
+  state.sheetBusy = false;
+  render();
 }
 
 /* ---------- 3b. HATA VE YAKINSAMA (Faz 4) ----------
@@ -583,15 +800,19 @@ function applyTheme() {
 }
 function renderForm() {
   $('n-out').textContent = $('f-n').value;
-  let convection = false;
+  const model = $('f-model').value;
+  for (const el of document.querySelectorAll('[data-model]')) el.hidden = el.dataset.model !== model;
+  $('equation').textContent = model === 'material' ? 'ρc_p ∂T/∂t = ∂/∂x(k ∂T/∂x) + Q' : '∂T/∂t = ∂/∂x(α ∂T/∂x) + Q/(ρc_p)';
+  /* α biçiminde fiziksel Q, q, h ρc_p'ye bölünür; bu verilerden biri varsa ρc_p istenir. */
+  let physical = $('f-source').value.trim() !== '';
   for (const side of ['left', 'right']) {
     const type = $(`f-${side}-type`).value;
     $(`${side}-h-row`).hidden = type !== 'convection';
-    $(`${side}-value-row`).hidden = !(type === 'convection' || type === 'dirichlet');
-    $(`${side}-value-label`).textContent = type === 'convection' ? 'T∞(t)' : 'T(t)';
-    convection = convection || type === 'convection';
+    $(`${side}-value-row`).hidden = !(type === 'convection' || type === 'dirichlet' || type === 'flux');
+    $(`${side}-value-label`).textContent = type === 'convection' ? 'T∞(t)' : type === 'flux' ? 'q(t) in' : 'T(t)';
+    physical = physical || type === 'convection' || type === 'flux';
   }
-  $('rhocp-row').hidden = !convection;
+  $('rhocp-row').hidden = !(model === 'diffusivity' && physical);
 }
 function render() {
   applyTheme();
@@ -605,7 +826,7 @@ function render() {
   $('stage-body').classList.toggle('outdated', state.stale);
   $('stages').innerHTML = STAGES.map((s, i) => `<button type="button" data-stage="${i}" ${i === state.stage ? 'aria-current="step"' : ''}>${i + 1} · ${s.name}</button>`).join('');
   $('stage-title').textContent = stage.title;
-  $('stage-text').textContent = stage.text;
+  $('stage-text').textContent = typeof stage.text === 'function' ? stage.text(d) : stage.text;
   $('prev-stage').disabled = state.stage === 0;
   $('next-stage').disabled = state.stage === STAGES.length - 1;
   for (const el of document.querySelectorAll('[data-tool]')) el.hidden = !stage.tools.includes(el.dataset.tool);
@@ -626,7 +847,8 @@ function render() {
     box.innerHTML = stage.formulas(d).map((f) => `<div>\\[${esc(f)}\\]</div>`).join('');
     if (window.MathJax?.typesetPromise) window.MathJax.typesetPromise([box]).catch(() => {});
   }
-  chart($('chart-a'), null); chart($('chart-b'), null);
+  chart($('chart-a'), null); chart($('chart-b'), null); chart($('chart-c'), null);
+  $('sheet-panel').hidden = stage.id !== 'sheet';
   $('legend').innerHTML = ''; $('details').innerHTML = ''; $('probe').textContent = '';
   $('surface').hidden = stage.id !== 'surface';
   stage.draw(d);
@@ -650,6 +872,7 @@ function goToStage(i) {
   render();
 }
 const readForm = () => ({
+  model: $('f-model').value, interfaces: $('f-interfaces').value, k: $('f-k').value, rho: $('f-rho').value, cp: $('f-cp').value, source: $('f-source').value,
   L: $('f-L').value, n: $('f-n').value, p: $('f-p').value, alpha: $('f-alpha').value, rhoCp: $('f-rhoCp').value, theta: $('f-theta').value,
   dt: $('f-dt').value, tEnd: $('f-tEnd').value, T0: $('f-T0').value,
   left: { type: $('f-left-type').value, h: $('f-left-h').value, value: $('f-left-value').value },
@@ -665,9 +888,10 @@ function run(event) {
   setTimeout(() => {
     try {
       if (!lib) throw new Error('The solver files have not loaded yet. Open this page through server.py.');
-      const data = lib.data.simulate(readForm());
+      const form = readForm(), data = lib.data.simulate(form);
       const first = !state.data;
       Object.assign(state, { exactText: $('f-exact').value.trim(), report: null, reportBusy: false, grid: null, gridBusy: false, gridCell: null, pair: { space: null, time: null } });
+      Object.assign(state, { form, comparison: null, picked: null, sheetError: '', sheetStep: 0 });
       Object.assign(state, { data, version: state.version + 1, stale: false, k: 0, node: Math.min(data.mesh.count, Math.floor(data.mesh.count / 2) + 1), element: 1 });
       if (first) state.stage = 0;
     } catch (e) {
@@ -701,6 +925,17 @@ $('element').addEventListener('input', (e) => { state.element = Number(e.target.
 for (const [id, key] of [['show-mesh', 'showMesh'], ['show-nodes', 'showNodes'], ['show-parts', 'showParts']])
   $(id).addEventListener('change', (e) => { state[key] = e.target.checked; render(); });
 $('reset-camera').addEventListener('click', () => view3d?.resetCamera());
+$('camera-view').addEventListener('change', (e) => { state.camera = e.target.value; render(); });
+$('compare').addEventListener('change', (e) => { state.compare = e.target.value; render(); });
+$('run-compare').addEventListener('click', runCompare);
+$('sheet-step').addEventListener('change', (e) => {
+  const v = Number(e.target.value);
+  state.sheetStep = Number.isInteger(v) ? Math.max(0, Math.min(state.data.steps - 1, v)) : 0;
+  render();
+});
+$('sheet-generate').addEventListener('click', generateSheet);
+$('sheet-tex').addEventListener('click', () => download(new Blob([state.sheet.tex], { type: 'application/x-tex' }), 'fem-lab-transient-solution.tex'));
+$('sheet-pdf').addEventListener('click', downloadPdf);
 $('norm').addEventListener('change', (e) => { state.norm = e.target.value; render(); });
 $('stage-body').addEventListener('change', (e) => {
   if (e.target.dataset.curve) { state.curves[e.target.dataset.curve] = e.target.checked; render(); }

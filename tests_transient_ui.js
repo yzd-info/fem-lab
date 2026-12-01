@@ -8,7 +8,7 @@ const { femExtension } = require('./basis_core.js');
 
 const html = fs.readFileSync(__dirname + '/index.html', 'utf8');
 const core = new Function(html.split('/*CORE-START*/')[1].split('/*CORE-END*/')[0]
-  + '; return { shapeFunctions, shapeDerivatives, gaussLegendre, solveLinear, luSolve, parseExpression };')();
+  + '; return { shapeFunctions, shapeDerivatives, gaussLegendre, solveLinear, luSolve, parseExpression, CONSTANTS };')();
 const solver = transientHeat(core), D = transientData(core, solver, femExtension(core));
 
 let failures = 0;
@@ -35,7 +35,7 @@ const form = (patch = {}) => ({
     const message = errorOf(() => D.buildProblem(form(patch)));
     check(`geçersiz form alanı adıyla reddedilir: ${name}`, message.includes(word), message);
   }
-  check('P4 ve süre kuralı çözücüden aynen gelir', /P4/.test(errorOf(() => D.simulate(form({ p: '4' })))) && /multiple/.test(errorOf(() => D.simulate(form({ dt: '0.3' })))));
+  check('derece ve süre kuralı çözücüden aynen gelir', /degree/.test(errorOf(() => D.simulate(form({ p: '5' })))) && /multiple/.test(errorOf(() => D.simulate(form({ dt: '0.3' })))));
 }
 
 /* ---------- 2. Çözücü ↔ çizim verisi ---------- */
@@ -127,6 +127,71 @@ for (const [name, d] of [['21 düzey', data], ['1001 düzey (seyreltilmiş)', D.
   const d = D.simulate({ L: '0.1', n: '2', p: '1', alpha: '1.125e-5, 1.375e-5', rhoCp: '4000000', theta: '1', dt: '100', tEnd: '100', T0: '39.18',
     left: { type: 'convection', h: '100', value: '400' }, right: { type: 'dirichlet', value: '39.18' } });
   check('Örnek 3.6 formdan girilince T₁ = 62.157, T₂ = 43.086', Math.abs(d.frames[1][0] - 62.157) < 5e-4 && Math.abs(d.frames[1][1] - 43.086) < 5e-4);
+}
+
+/* ---------- Fiziksel model: katmanlar, Q(x,t), akı, ısı dengesi, keşif ---------- */
+{
+  const material = (patch = {}) => form({ model: 'material', interfaces: '0.5', k: '1; 3 + x', rho: '2', cp: '1; 4', alpha: '', rhoCp: '', source: '2x + sin(t)', n: '4',
+    left: { type: 'flux', value: '1 + t' }, right: { type: 'convection', h: '4', value: '2' }, ...patch });
+  const { pb, tex, usesRhoCp, model } = D.buildProblem(material());
+  check('malzeme biçimi: katmanlar, her alan kendi katmanından', model === 'material' && !usesRhoCp && !pb.alpha && pb.layers.length === 2 && pb.layers[0].to === 0.5 && pb.layers[1].to === 2
+    && pb.layers[0].k(0.2) === 1 && pb.layers[1].k(1) === 4 && pb.layers[1].rho(1) === 2 && pb.layers[0].cp(0.1) === 1 && pb.layers[1].cp(1) === 4);
+  check('sabit/değişken ayrımı ifadeden gelir', pb.layers[0].constant === true && pb.layers[1].constant === false);
+  check('Q(x,t) iki değişkenli okunur; t sabiti sızmaz', close(pb.source(1.5, 2), 3 + Math.sin(2)) && close(pb.source(0.25, 0), 0.5) && !('t' in core.CONSTANTS) && /t/.test(tex.source));
+  check('akı koşulu q(t) olarak okunur', pb.left.type === 'flux' && pb.left.value(2) === 3);
+  const split = D.buildProblem(material({ source: '5; x t' }));
+  check('katman başına kaynak: x’in katmanı seçilir', split.pb.source(0.2, 3) === 5 && split.pb.source(1, 3) === 3 && split.tex.sourceParts.length === 2);
+  check('kaynak boşsa kaynak yok', D.buildProblem(material({ source: '  ' })).pb.source === null);
+  check('α biçiminde kaynak ya da akı varsa ρc_p istenir', /ρc_p/.test(errorOf(() => D.buildProblem(form({ rhoCp: '', source: '1', right: { type: 'insulated' } }))))
+    && /ρc_p/.test(errorOf(() => D.buildProblem(form({ rhoCp: '', right: { type: 'flux', value: '1' } })))));
+  for (const [name, patch, word] of [['ifade sayısı katman sayısına uymuyor', { k: '1;2;3' }, 'k(x)'], ['arayüz aralık dışında', { interfaces: '3' }, 'Interfaces'],
+    ['arayüzler sıralı değil', { interfaces: '1, 0.5' }, 'Interfaces'], ['boş ρ', { rho: '' }, 'ρ(x)'], ['k içinde t', { k: '1 + t' }, 'k(x)'], ['Q içinde bilinmeyen simge', { source: 'y + t' }, 'Heat source'],
+    ['arayüz eleman içinde', { n: '3' }, 'interface falls inside']]) {
+    const message = errorOf(() => D.simulate(material(patch)));
+    check(`geçersiz malzeme girdisi reddedilir: ${name}`, message.includes(word), message);
+  }
+  const data = D.simulate(material({ p: '4' }));
+  const heat = D.heatSeries(data);
+  check('ısı serileri: enerji her düzeyde, güç her adımda; denge kapanır', heat.energy.length === data.steps + 1 && heat.power.length === data.steps && heat.totals.relative < 1e-11 && Math.abs(heat.totals.residual) < 1e-10);
+  /* E(0) bağımsız yoldan: ∫ρc_p I_hT₀ dx (eleman başına yüksek kural). */
+  const rule = core.gaussLegendre(12);
+  let E0 = 0;
+  for (let e = 0; e < data.mesh.n; e++) rule.points.forEach((xi, q) => {
+    const x = (e + (1 + xi) / 2) * data.mesh.h, layer = data.pb.layers[x < 0.5 ? 0 : 1];
+    E0 += rule.weights[q] * data.mesh.h / 2 * layer.rho(x) * layer.cp(x) * solver.valueAt(data.mesh, data.frames[0], x);
+  });
+  check('çizilen E(0) = ∫ρc_p T_h dx', close(heat.energy[0].E, E0, 1e-11), `${heat.energy[0].E} ↔ ${E0}`);
+  const ends = D.endFluxes(data, data.steps);
+  check('uç akıları: sol uçta tutarlı akı verilen q’nun θ ağırlıklısı', close(ends.left.consistent, 0.5 * (1 + data.times[data.steps]) + 0.5 * (1 + data.times[data.steps - 1])) && D.endFluxes(data, 0) === null);
+  check('akı profili: eleman başına, −k ∂T_h/∂x', D.fluxProfile(data, 3).length === 4 && close(D.fluxProfile(data, 3)[0].q[0], -data.pb.layers[0].k(0) * solver.slopeAt(data.mesh, data.frames[3], 0, -1)));
+  check('P4 yüzeyi ve eğrisi düğümlerden geçer', (() => { const c = D.curve(data, data.steps, 5); return c.every((seg, e) => seg.T.every((v, a) => close(v, data.frames[data.steps][e * 4 + a], 1e-11))); })());
+
+  const list = D.comparisons(data).map((c) => c.id);
+  check('keşif listesi probleme göre: kaynak ve taşınım varsa onların çarpanları da var', ['degree', 'mesh', 'step', 'theta', 'k', 'capacity', 'source', 'h'].every((id) => list.includes(id)), list.join());
+  check('kaynaksız, taşınımsız problemde o karşılaştırmalar yok', (() => { const ids = D.comparisons(D.simulate(form({ right: { type: 'insulated' } }))).map((c) => c.id); return !ids.includes('source') && !ids.includes('h'); })());
+  const degree = D.explore(data, 'degree');
+  check('derece karşılaştırması: temel seçenek ekrandaki koşunun kendisi', degree.variants.length === 4 && degree.variants[3].base && degree.variants[3].difference === 0 && degree.variants.every((v) => v.ok)
+    && degree.variants[0].difference > degree.variants[2].difference, degree.variants.map((v) => v.difference.toExponential(1)).join(', '));
+  const k = D.explore(data, 'k');
+  const direct = solver.solve({ ...data.pb, layers: data.pb.layers.map((l) => ({ ...l, k: (x) => 2 * l.k(x) })) }, 0);
+  check('k × 2 seçeneği = k’yi iki katına çıkararak ayrı çözüm', close(k.variants[2].energy, direct.balance.energy[direct.steps]) && close(k.variants[2].points[100][1], solver.valueAt(direct.mesh, direct.T[direct.steps], 1)));
+  const off = D.explore(data, 'source').variants[0];
+  check('Q × 0: kaynak toplamı sıfır', off.totals.source === 0);
+  const mesh = D.explore(D.simulate(material({ n: '40' })), 'mesh');
+  check('ağ karşılaştırmasında sınırı aşan seçenek neden ile listelenir', mesh.variants[2].ok === false && /1–64/.test(mesh.variants[2].reason) && mesh.variants[0].ok);
+  const theta = D.explore(D.simulate(material({ n: '32', p: '2' })), 'theta');
+  check('θ = 0 kararsızsa işaretlenir ya da nedenle reddedilir', theta.variants[2].ok ? theta.variants[2].unstable : /finite/.test(theta.variants[2].reason));
+  /* α biçiminde ısı sığası çarpanı: iletkenlik sabit ⇒ α/f ve ρc_p·f; taşınım ve kaynak fiziksel kalır. */
+  const book = D.simulate(form({ source: '3' }));
+  const cap = D.explore(book, 'capacity').variants[2];
+  const manual = solver.solve({ ...book.pb, alpha: book.pb.alpha.map((a) => a / 2), rhoCp: 2 * book.pb.rhoCp }, 0);
+  check('α biçimi, ρc_p × 2', close(cap.points[50][1], solver.valueAt(manual.mesh, manual.T[manual.steps], 0.5)));
+  const stiff = D.stiffOscillation(data);
+  const lambda = data.result.stability.lambdaMax;
+  check('sert mod uyarısı: CN ve büyük Δt·λ_max’ta g < 0', stiff && close(stiff.factor, (1 - 0.5 * data.pb.dt * lambda) / (1 + 0.5 * data.pb.dt * lambda)) && stiff.factor < 0);
+  check('sert mod uyarısı: geri Euler’de yok', D.stiffOscillation(D.simulate(material({ theta: '1' }))) === null);
+  const steady = D.steady(data);
+  check('durağan (dondurulmuş veri) çözüm bu koşulda tek', steady.kind === 'unique' && steady.T.length === data.mesh.count);
 }
 
 console.log(failures ? `\n${failures} başarısız` : '\nTümü geçti');
