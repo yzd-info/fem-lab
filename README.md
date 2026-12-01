@@ -470,14 +470,14 @@ python3 run_checks.py
 | `run_corpus.py` | 80 input-only cases through server and browser, cross-checked with scikit-fem |
 | `tests_transient.js` (84 checks) | heat solver: textbook example, analytical solutions, convergence, stability, invalid input |
 | `tests_transient.py` (24 checks) | heat solver against a second discretisation in exact rational arithmetic |
-| `tests_transient_physics.js` (143 checks) | materials, interfaces, source, flux, Robin, P4, all nine boundary pairs, energy balance, fluxes |
+| `tests_transient_physics.js` (170 checks) | materials, interfaces, source, flux, Robin, P4, all nine boundary pairs, energy balance, fluxes |
 | `tests_transient_ui.js` (84 checks) | data drawn on the time-dependent page against the solver output |
 | `tests_transient_setup.js` (68 checks) | problem setup: every form control reaches the solver and the sheet request |
 | `transient_skfem.py` (82 checks) | heat solver (diffusivity form) against scikit-fem and SciPy, and against analytical solutions |
 | `transient_physics_skfem.py` (208 checks) | heat solver (materials form) against scikit-fem and SciPy |
 | `tests_transient_error.js` (76 checks) | error norms, exact-solution checks, convergence orders |
 | `tests_transient_teaching.js` (58 checks) | error decomposition, mesh × time step exploration, interpretation notes |
-| `tests_transient_sheet.py` (86 checks) | heat solution sheet against the browser solution, content, invalid input, LaTeX, server routes |
+| `tests_transient_sheet.py` (107 checks) | heat solution sheet against the browser solution, content, invalid input, LaTeX, server routes |
 
 The time-dependent page has no automated test in a real browser: its layout and drawing were checked by hand.
 
@@ -491,6 +491,8 @@ GitHub Actions runs these on every pull request and every push to `main`, with P
 | Problem class | 1D, linear. The steady solver treats first and second order equations; time dependence is available only for the [heat equation](#time-dependent-heat-equation). No nonlinear, higher-order or coupled problems, and no other transient equations. |
 | Boundary conditions | The steady solver has no Robin conditions (the heat module has convection ends). |
 | Heat module | Linear only: no temperature- or time-dependent properties or h, radiation, phase change, point sources, interfaces inside elements, advection, mass lumping or variable Δt. |
+| Heat module, numerical | Time-dependent data are read only at the time levels, so features near or below Δt can be missed without a warning. Crank–Nicolson showed first order in a test with incompatible initial and end data. Very narrow sources can slip past the quadrature check. Extreme conductivity ratios, and enormous time steps with no prescribed or convective end, lose digits. Measured cases: [Known limitations](docs/TRANSIENT.md#known-limitations). |
+| Heat module, interface | Not validated in Safari or on real mobile browsers; inputs are lost on reload. |
 | Discretisation | Uniform meshes, $n \le 64$, $p \le 4$ (higher degrees would call for Gauss–Lobatto nodes). |
 | Stability | Standard Galerkin without stabilisation: it can oscillate for convection-dominated problems on coarse meshes, and gives no stability guarantee for first-order problems. The application warns in cases it can detect; it does not correct. |
 | Initial value problems | $`u'(x_0)`$ holds only weakly; stability depends on the mesh; phase error accumulates for oscillatory solutions. |

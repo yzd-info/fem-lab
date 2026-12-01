@@ -374,7 +374,7 @@ class Space:
         for side in SIDES:
             ends[side] = self.boundary_load(side, tv)
             F[self.ends[side]['node']] += ends[side]
-        return {'F': F, 'source': sum(source), 'ends': ends}
+        return {'F': F, 'source_at': source, 'source': sum(source), 'ends': ends}
 
     def lambda_max(self):
         """A v = λ M v'nin en büyük özdeğeri: λM − A pozitif tanımlılığıyla ikiye bölme."""
@@ -443,16 +443,31 @@ def march(space, keep):
         if not all(math.isfinite(v) for v in new):
             raise UserError(f'The solution is not finite at t = {tv:g}: the computation is unstable or overflows.')
         mixed = [theta * a + (1 - theta) * b for a, b in zip(new, T)]
+
+        def node_equation(operator, i, node_load):
+            # [M ΔT/Δt + operator·T_θ]_i − load ve toplanan terimlerin büyüklüğü (yuvarlama hatasının ölçeği)
+            value, size = -node_load, abs(node_load)
+            for j in range(max(0, i - band), min(space.count, i + band + 1)):
+                transport = operator[i][j] * mixed[j]
+                value += M[i][j] * (new[j] - T[j]) / dt + transport
+                size += abs(M[i][j]) * (abs(new[j]) + abs(T[j])) / dt + abs(transport)
+            return value, size
         record = {'source': theta * now['source'] + (1 - theta) * previous['source']}
         for side in SIDES:
             end = space.ends[side]
             i = end['node']
             given = theta * now['ends'][side] + (1 - theta) * previous['ends'][side]
             if end['type'] == 'dirichlet':
-                lo, hi = max(0, i - band), min(space.count, i + band + 1)
-                record[side] = sum(M[i][j] * (new[j] - T[j]) / dt + A[i][j] * mixed[j] for j in range(lo, hi)) - (theta * now['F'][i] + (1 - theta) * previous['F'][i])
+                record[side] = node_equation(A, i, theta * now['F'][i] + (1 - theta) * previous['F'][i])[0]
+            elif end['type'] == 'convection':
+                # h (T∞ − T_i) = [M ΔT/Δt + K T_θ]_i − F_kaynak,i (serbest düğümün denklemi): tam aritmetikte özdeş,
+                # kayan noktada soldaki büyük h'de, sağdaki büyük k ya da M/Δt'de götürmeyle bozulur. Toplanan terimleri
+                # küçük olan kullanılır (ayarlanacak eşik yok).
+                hot = end['hbar'] * mixed[i]
+                value, size = node_equation(space.K, i, theta * now['source_at'][i] + (1 - theta) * previous['source_at'][i])
+                record[side] = given - hot if abs(given) + abs(hot) <= size else value
             else:
-                record[side] = given - end['hbar'] * mixed[i] if end['type'] == 'convection' else given
+                record[side] = given
         new_energy = energy(new)
         residual = (new_energy - now_energy) - dt * (record['source'] + record['left'] + record['right'])
         size = sum(abs(w * v) for w, v in zip(weights, new)) + dt * sum(abs(record[key]) for key in ('source', 'left', 'right'))
@@ -822,7 +837,7 @@ def build_sheet(pb, space, run, exact, lambda_max):
     D(f'\\Delta E - (\\text{{source}} + q_0 + q_L) = {sci(totals["residual"])},\\qquad \\text{{largest relative residual of one step: }} {sci(totals["relative"])}')
     record = run['step_record']
     D(f'\\text{{step }} {chosen}:\\quad E^{{n+1}} - E^{{n}} = {num(record["energy1"] - record["energy0"])},\\quad \\Delta t\\,(S + q_0 + q_L)_\\theta = {num(dt * (record["source"] + record["left"] + record["right"]))}')
-    D(words('Heat flux entering at an end with prescribed temperature is the consistent flux recovered from the equation of that node. The balance is an algebraic consistency check; it says nothing about the discretization error.'))
+    D(words('Heat flux entering at an end with prescribed temperature is the consistent flux recovered from the equation of that node. At a convective end h (T∞ − T) is evaluated through that node equation when this loses fewer digits (very large h). The balance is an algebraic consistency check; it says nothing about the discretization error.'))
     if lambda_max is not None:
         limit = 2 / ((1 - 2 * theta) * lambda_max) if theta < 0.5 else None
         D(f'\\lambda_{{max}}\\big((\\mathbf{{K}}+\\mathbf{{H}})v = \\lambda\\mathbf{{M}}v\\big) \\approx {num(lambda_max)},\\qquad ' +

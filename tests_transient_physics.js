@@ -327,5 +327,60 @@ for (const combo of COMBINATIONS) {
   check('katmanlı koşunun hata özeti ve ağ × Δt keşfi çalışır', E.runError(layered, X.solve(layered, 0), null).total !== null && E.gridStudy(layered, null).available);
 }
 
+/* ---------- 13. ÇOK BÜYÜK h'DE ROBIN UÇ AKISI ----------
+   q = h (T∞ − T_b) büyük h'de iki yakın sayının farkıdır ve yuvarlamayla bozulur. Referanslar bu ifadeyi KULLANMAZ:
+   (a) h → ∞ ayrık çözümü, g = T∞ Dirichlet çözümüne gider (fark O(1/h)); o koşunun uyumlu akısı H içermez;
+   (b) kapalı biçim durağan akı q = ΔT/(L/k + 1/h). */
+{
+  const ambient = (t) => 4 + Math.sin(3 * t);
+  const base = (patch) => ({ L: 1, n: 8, p: 2, layers: [layer(1, 1, 1, 1, true)], theta: 1, dt: 0.01, tEnd: 0.2, T0: (x) => 1 + 3 * x, left: dirichlet(1), right: dirichlet(ambient), ...patch });
+  const worstGap = (a, b, side) => Math.max(...a.balance.steps.map((st, i) => Math.abs(st[side] - b.balance.steps[i][side]) / Math.max(1, Math.abs(b.balance.steps[i][side]))));
+  for (const [theta, p] of [[1, 1], [1, 2], [0.5, 3], [0.5, 4]]) {
+    const limit = X.solve(base({ theta, p }), 0);
+    const gaps = [1e14, 1e18, 1e30].map((h) => worstGap(X.solve(base({ theta, p, right: convection(h, ambient) }), 0), limit, 'right'));
+    check(`h = 1e14, 1e18, 1e30: her adımın Robin akısı = Dirichlet sınırının uyumlu akısı (P${p}, θ = ${theta})`, Math.max(...gaps) < 1e-8, gaps.map((v) => v.toExponential(1)).join(', '));
+  }
+  {
+    const mirrored = base({ left: dirichlet(ambient), right: dirichlet(1), T0: (x) => 4 - 3 * x });
+    const limit = X.solve(mirrored, 0), both = X.solve({ ...mirrored, left: convection(1e18, ambient), right: convection(1e18, 1) }, 0);
+    check('h = 1e18 iki uçta birden: iki akı da Dirichlet sınırıyla uyuşur', Math.max(worstGap(both, limit, 'left'), worstGap(both, limit, 'right')) < 1e-8);
+    /* Kaynakla birlikte: büyük h·T∞ yanında kaynak yükü yuvarlamada yok olur; akı, yükü toplamdan geri çıkararak
+       hesaplanmamalıdır. */
+    const heated = base({ source: (x, t) => 40 + 25 * x * t }), heatedLimit = X.solve(heated, 0);
+    const gaps = [1e18, 1e30].map((h) => worstGap(X.solve({ ...heated, right: convection(h, ambient) }, 0), heatedLimit, 'right'));
+    check('h = 1e18, 1e30 ve sıfır olmayan kaynak: Robin akısı Dirichlet sınırıyla uyuşur', Math.max(...gaps) < 1e-8, gaps.map((v) => v.toExponential(1)).join(', '));
+    const book = { L: 1, n: 8, p: 2, alpha: Array(8).fill(1.5), rhoCp: 4, theta: 1, dt: 0.01, tEnd: 0.2, T0: (x) => 1 + 3 * x, left: dirichlet(1), right: dirichlet(ambient) };
+    check('h = 1e18, yayınım (α) biçimi', worstGap(X.solve({ ...book, right: convection(1e18, ambient) }, 0), X.solve(book, 0), 'right') < 1e-8);
+  }
+  for (const h of [1, 1e6, 1e12, 1e18, 1e30]) {
+    const r = X.solve(base({ dt: 1000, tEnd: 100000, right: convection(h, 4) }), 0), q = 3 / (1 + 1 / h), got = r.balance.steps.at(-1).right;
+    const totals = X.balanceTotals(r, 1000);
+    check(`durağan Robin akısı = 3/(1 + 1/h), h = ${h}`, Math.abs(got - q) < 1e-8 * q, `${got} ↔ ${q}`);
+    check(`h = ${h}: enerji dengesi kapanır`, totals.relative < 1e-8, totals.relative.toExponential(1));
+  }
+  /* Ters tehlike: iletkenliği çok büyük katmanda ORTA h. Burada götürmeyle bozulan, düğüm denklemi ifadesi olurdu
+     (K T farkı). Yöntem bu durumda sınır koşulu ifadesinde KALMALI: kayıtlı akı, hesaplanan sıcaklıklardan
+     h (T∞ − T_b) ile aynı olmalı. Mutlak doğruluk yalnız gerçekçi oranlarda iddia edilir: aşırı oranda SICAKLIĞIN
+     kendisi duyarlık kaybeder (hata ≈ yuvarlama × oran) ve hiçbir akı ifadesi bunu geri getiremez (belgelenmiş sınır). */
+  for (const ratio of [1e4, 1e6, 1e8, 1e12, 1e16]) {
+    const r = X.solve({ ...base({ dt: 1000, tEnd: 100000, theta: 1 }), layers: [layer(0.5, 1, 1, 1, true), layer(1, ratio, 1, 1, true)], T0: () => 1, right: convection(5, 4) }, 0);
+    const got = r.balance.steps.at(-1).right, fromTemperature = 5 * (4 - r.T[r.steps][r.mesh.count - 1]);
+    check(`k oranı ${ratio}, h = 5: kayıtlı akı = hesaplanan sıcaklıktan h (T∞ − T_b)`, Math.abs(got - fromTemperature) < 1e-12 * Math.abs(fromTemperature), `${got} ↔ ${fromTemperature}`);
+    if (ratio <= 1e6) {
+      const q = 3 / (0.5 + 0.5 / ratio + 0.2);
+      check(`k oranı ${ratio}, h = 5: Robin akısı kapalı biçime uyar`, Math.abs(got - q) < 1e-7 * q, `${got} ↔ ${q}`);
+    }
+  }
+  /* Dirichlet ucunun uyumlu akısı H içermez; gerçekçi iletkenlik oranlarında doğrudur. Aşırı oranlardaki bozulma
+     belgelenmiş bir sınırdır (docs/TRANSIENT.md) ve burada İDDİA EDİLMEZ. */
+  for (const ratio of [1e4, 1e6]) {
+    const r = X.solve({ ...base({ dt: 1000, tEnd: 100000 }), layers: [layer(0.5, 1, 1, 1, true), layer(1, ratio, 1, 1, true)], T0: () => 0, left: dirichlet(0), right: dirichlet(1) }, 0);
+    const q = 1 / (0.5 + 0.5 / ratio), last = r.balance.steps.at(-1);
+    check(`k oranı ${ratio}: iki Dirichlet ucunda uyumlu akı`, Math.abs(last.right - q) < 1e-5 * q && Math.abs(last.left + q) < 1e-5 * q, `${last.left}, ${last.right} ↔ ∓${q}`);
+  }
+  const closed = X.solve(base({ right: convection(0, 99) }), 0);
+  check('h = 0: kayıtlı akı tam sıfır', closed.balance.steps.every((st) => st.right === 0));
+}
+
 console.log(failures ? `\n${failures} kontrol BAŞARISIZ` : '\nTümü geçti');
 process.exit(failures ? 1 : 0);
