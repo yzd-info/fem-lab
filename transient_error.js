@@ -76,15 +76,29 @@ function transientError(core, solver) {
 
   /* ---------- 3. TAM ÇÖZÜMÜN DENETİMİ ---------- */
 
-  /* Neden: kullanıcının yazdığı ifade ancak PROBLEMİN çözümüyse "gerçek hata" denebilir. Koşullar kapalı biçimdir,
-     yalnız yuvarlama beklenir (1e-9 × ölçek). Denklem ve türevli koşullar sonlu farkla sınanır; kabul sınırı farkın kendi
-     belirsizliğinden gelir: δ ve 2δ adımlarının farkı (4. mertebede δ'daki gerçek hatanın ~15 katı) + yuvarlama payı
-     (64·ε·|T|/δ^k). Rastgele olmayan, düzgün ızgaraya düşmeyen noktalarda sınanır. */
+  /* Denetlenen denklem, çözücünün kullandığı biçimdedir:  c ∂u/∂t = ∂/∂x(k ∂u/∂x) + Q.
+     Yayınım biçimi: c = 1, k = α (sabit), kaynak ve akılar ρc_p'ye bölünür. Malzeme biçimi: c = ρ(x)c_p(x), k = k(x). */
+  function strongForm(pb) {
+    if (pb.layers) {
+      const layer = pb.layers[0];
+      return { c: (x) => layer.rho(x) * layer.cp(x), k: layer.k, scale: 1 };
+    }
+    const alpha = pb.alpha[0];
+    return { c: () => 1, k: () => alpha, scale: 1 / pb.rhoCp };
+  }
+
+  /* Neden: kullanıcının yazdığı ifade ancak PROBLEMİN çözümüyse "gerçek hata" denebilir. Başlangıç ve Dirichlet koşulları
+     kapalı biçimdir, yalnız yuvarlama beklenir (1e-9 × ölçek). Denklem ve türevli koşullar sonlu farkla sınanır; kabul
+     sınırı farkın kendi belirsizliğinden gelir: δ ve 2δ adımlarının farkı (4. mertebede δ'daki gerçek hatanın ~15 katı) +
+     yuvarlama payı (64·ε·|T|/δ^k). Rastgele olmayan, düzgün ızgaraya düşmeyen noktalarda sınanır. Bu SAYISAL TANIKLIKTIR,
+     kanıt değildir. */
   function verifyExact(pb, exact, tEnd) {
     const fail = (reason, checks = []) => ({ ok: false, reason, checks });
-    if (!pb.alpha.every((a) => a === pb.alpha[0]))
+    if (pb.layers && pb.layers.length > 1)
+      return fail('there is more than one material layer. One closed-form expression cannot be checked against the interface conditions here, so no exact solution is accepted for layered materials.');
+    if (!pb.layers && !pb.alpha.every((a) => a === pb.alpha[0]))
       return fail('α differs between elements. One closed-form expression cannot represent the interface conditions, so no exact solution is accepted for piecewise α.');
-    const alpha = pb.alpha[0], L = pb.L, eps = Number.EPSILON;
+    const L = pb.L, eps = Number.EPSILON, form = strongForm(pb);
     const U = (x, t) => exact.at(t)(x);
     const fractions = [0.0713, 0.1931, 0.3317, 0.4609, 0.5893, 0.7193, 0.8461, 0.9377];
     const xs = fractions.map((r) => r * L), ts = [0.0537, 0.217, 0.463, 0.731, 0.977].map((r) => r * tEnd);
@@ -104,18 +118,22 @@ function transientError(core, solver) {
     let residual = 0, allowance = 0, magnitude = 0;
     for (const x of xs) for (const t of ts) {
       const time = (z) => U(x, z), space = (z) => U(z, t);
-      const ut = d1(time, t, dt), uxx = d2(space, x, dx);
-      const spread = Math.abs(ut - d1(time, t, 2 * dt)) + alpha * Math.abs(uxx - d2(space, x, 2 * dx));
-      const limit = 2 * spread + 64 * eps * size * (1 / dt + alpha / (dx * dx));
-      const r = Math.abs(ut - alpha * uxx);
+      const c = form.c(x), k = form.k(x), source = pb.source ? pb.source(x, t) * form.scale : 0;
+      /* (k u_x)_x = k′ u_x + k u_xx; k′ de aynı sonlu farkla (sabit k'de 0). */
+      const dk = d1(form.k, x, dx), ut = d1(time, t, dt), ux = d1(space, x, dx), uxx = d2(space, x, dx);
+      const spread = c * Math.abs(ut - d1(time, t, 2 * dt)) + k * Math.abs(uxx - d2(space, x, 2 * dx))
+        + Math.abs(dk) * Math.abs(ux - d1(space, x, 2 * dx)) + Math.abs(ux) * Math.abs(dk - d1(form.k, x, 2 * dx));
+      const rounding = 64 * eps * (size * (c / dt + k / (dx * dx) + Math.abs(dk) / dx) + Math.abs(source) + Math.abs(ux) * k / dx);
+      const limit = 2 * spread + rounding;
+      const r = Math.abs(c * ut - dk * ux - k * uxx - source);
       /* En kötü ORAN raporlanır: her noktanın kendi belirsizliği vardır. */
       if (allowance === 0 || r / limit > residual / allowance) { residual = r; allowance = limit; }
-      magnitude = Math.max(magnitude, Math.abs(ut), alpha * Math.abs(uxx));
+      magnitude = Math.max(magnitude, c * Math.abs(ut), k * Math.abs(uxx), Math.abs(source));
     }
-    add('equation |∂u/∂t − α ∂²u/∂x²| (worst sample)', residual, allowance);
+    add('equation: storage − diffusion − source (worst sample)', residual, allowance);
 
     for (const side of ['left', 'right']) {
-      const bc = pb[side], xb = side === 'left' ? 0 : L, outward = side === 'left' ? -1 : 1;
+      const bc = pb[side], xb = side === 'left' ? 0 : L, outward = side === 'left' ? -1 : 1, k = form.k(xb);
       let worst = 0, bound = 0;
       for (const t of ts) {
         const space = (z) => U(z, t), u = U(xb, t);
@@ -124,13 +142,12 @@ function transientError(core, solver) {
           const g = bc.value(t);
           r = Math.abs(u - g); limit = 1e-9 * Math.max(size, Math.abs(g));
         } else {
+          /* k ∂u/∂n = q (çubuğa giren akı);  taşınımda q = h (T∞ − u),  yalıtımda q = 0. */
           const slope = d1(space, xb, dx), spread = Math.abs(slope - d1(space, xb, 2 * dx));
-          if (bc.type === 'insulated') { r = Math.abs(slope); limit = 2 * spread + 64 * eps * size / dx; }
-          else {                                             // −K ∂T/∂n = h (T − T∞)  ⇔  α ∂u/∂n + h̄ (u − T∞) = 0
-            const hbar = bc.h / pb.rhoCp, ambient = bc.value(t);
-            r = Math.abs(alpha * outward * slope + hbar * (u - ambient));
-            limit = alpha * (2 * spread + 64 * eps * size / dx) + 1e-9 * hbar * Math.max(size, Math.abs(ambient));
-          }
+          const hbar = bc.type === 'convection' ? bc.h * form.scale : 0;
+          const q = bc.type === 'flux' ? bc.value(t) * form.scale : bc.type === 'convection' ? hbar * (bc.value(t) - u) : 0;
+          r = Math.abs(k * outward * slope - q);
+          limit = k * (2 * spread + 64 * eps * size / dx) + 1e-9 * (Math.abs(q) + hbar * size);
         }
         if (!Number.isFinite(r)) return fail(`the ${side} boundary condition cannot be evaluated.`, checks);
         if (bound === 0 || r / limit > worst / bound) { worst = r; bound = limit; }
@@ -210,12 +227,24 @@ function transientError(core, solver) {
 
   /* ---------- 5. REFERANSLAR ---------- */
 
-  /* Aynı sürekli problem, farklı ağ: α eleman başına sabit olduğundan yeni eleman sayısı eskisinin katı ise her yeni
-     eleman bir eskinin içindedir ve katsayı TAM taşınır; sabit α'da her n serbesttir. */
+  /* Aynı sürekli problem, farklı ağ. Malzeme katmanları ağdan bağımsızdır; yalnız arayüzlerin eleman sınırında kalması
+     gerekir. Yayınım biçiminde α eleman başına sabit olduğundan yeni eleman sayısı eskisinin katı ise her yeni eleman bir
+     eskinin içindedir ve katsayı TAM taşınır; sabit α'da her n serbesttir. */
+  const uniformAlpha = (pb) => !pb.layers && pb.alpha.every((a) => a === pb.alpha[0]);
+  const meshFits = (pb, n) => (pb.layers ? solver.interfacesFit(pb.layers, pb.L, n) : uniformAlpha(pb) || n % pb.n === 0);
   function remesh(pb, n, p = pb.p) {
-    const constant = pb.alpha.every((a) => a === pb.alpha[0]);
-    if (!constant && n % pb.n !== 0) throw new Error('With piecewise α the study meshes must refine the original mesh.');
+    if (!meshFits(pb, n)) throw new Error(pb.layers ? 'A study mesh would put a material interface inside an element.' : 'With piecewise α the study meshes must refine the original mesh.');
+    if (pb.layers) return { ...pb, n, p };
+    const constant = uniformAlpha(pb);
     return { ...pb, n, p, alpha: Array.from({ length: n }, (_, e) => (constant ? pb.alpha[0] : pb.alpha[Math.floor(e * pb.n / n)])) };
+  }
+  /* Referans çözümün derecesi kullanıcının derecesinden düşük olamaz (P4 koşusunda referans da P4). */
+  const referenceDegree = (pb) => Math.max(REFERENCE_DEGREE, pb.p);
+  /* En ince çalışma ağının referansı: n_ref = finest·m ≤ 64 ve n_ref/2 de uyumlu bir ağ olmalı. */
+  function referenceElements(pb, finest) {
+    let m = Math.floor(MAX_ELEMENTS / finest);
+    while (m > 1 && !(Number.isInteger(finest * m / 2) && meshFits(pb, finest * m) && meshFits(pb, finest * m / 2))) m--;
+    return finest * m;
   }
   const march = (pb, steps, theta = pb.theta) => solver.solve({ ...pb, theta, dt: pb.tEnd / steps, tEnd: pb.tEnd }, 0);
   const timeReference = (pb, steps) => march(pb, steps, 0.5);       // Crank–Nicolson: ikinci mertebe, koşulsuz kararlı
@@ -287,8 +316,8 @@ function transientError(core, solver) {
     let fineMesh = null;
     if (semi && multiple >= 4) {
       const even = multiple - (multiple % 2), nRef = pb.n * even;
-      const fine = timeReference(remesh(pb, nRef, REFERENCE_DEGREE), steps * factor);
-      const half = timeReference(remesh(pb, nRef / 2, REFERENCE_DEGREE), steps * factor);
+      const fine = timeReference(remesh(pb, nRef, referenceDegree(pb)), steps * factor);
+      const half = timeReference(remesh(pb, nRef / 2, referenceDegree(pb)), steps * factor);
       fineMesh = { fine, n: nRef, uncertainty: errorBetween(half.mesh, last(half), fine.mesh, last(fine)) };
     }
 
@@ -316,7 +345,7 @@ function transientError(core, solver) {
       };
       out.total = compare(T);
       out.space = compare(last(semi));
-      out.reference = { n: fineMesh.n, p: REFERENCE_DEGREE, steps: out.time.steps };
+      out.reference = { n: fineMesh.n, p: referenceDegree(pb), steps: out.time.steps };
     } else out.notes.push('No refined spatial reference: it needs at least four times your number of elements within the limit of 64 (n ≤ 16). An exact solution, if you have one, removes this limit.');
 
     /* Zaman içinde L² ve H¹: yalnız karşılaştırılacak şey her düzeyde varsa (tam çözüm ya da ince referans). */
@@ -337,9 +366,10 @@ function transientError(core, solver) {
      uzay hatasının %2'sinden küçük olduğu en ince ağda DENETLENİR (yetmezse adım sayısı büyütülür). Kuram (düzgün
      çözüm, eşit ağ, kesintiler düğümlerde): L² ve maks O(h^{p+1}), H¹ O(h^p). */
   function studyMeshes(pb, hasExact) {
-    const constant = pb.alpha.every((a) => a === pb.alpha[0]);
+    const constant = uniformAlpha(pb) || (!!pb.layers && pb.layers.length === 1);
     const limit = hasExact ? MAX_ELEMENTS : 16;                 // referans en ince ağın en az 4 katı olmalı
-    const base = constant ? 2 : pb.n, meshes = [];
+    /* Katmanlı malzemede en kaba uyumlu ağdan (en az 2 eleman) başlanır; iki katına çıkarmak arayüzleri korur. */
+    const base = constant ? 2 : pb.layers ? solver.compatibleElementCounts(pb.layers, pb.L).find((n) => n >= 2) || MAX_ELEMENTS + 1 : pb.n, meshes = [];
     for (let n = base; n <= (constant ? 16 : limit) && meshes.length < 4; n *= 2) meshes.push(n);
     return meshes;
   }
@@ -347,7 +377,7 @@ function transientError(core, solver) {
     const meshes = studyMeshes(pb, !!exact), theory = { l2: pb.p + 1, h1: pb.p, max: pb.p + 1 };
     const out = { kind: exact ? 'exact' : 'reference', p: pb.p, theory, applicability: theoryNotes(pb), points: [], available: false };
     if (meshes.length < 2) {
-      out.reason = `A mesh study needs at least two meshes with the allowed sizes (piecewise α on ${pb.n} elements leaves none${exact ? '' : ' without an exact solution'}).`;
+      out.reason = `A mesh study needs at least two meshes with the allowed sizes (the piecewise material on ${pb.n} elements leaves none${exact ? '' : ' without an exact solution'}).`;
       return out;
     }
     const finest = meshes[meshes.length - 1];
@@ -361,11 +391,11 @@ function transientError(core, solver) {
     }
     let reference = null, spaceUncertainty = { l2: 0, h1: 0, max: 0 };
     if (!exact) {
-      const nRef = finest * Math.floor(MAX_ELEMENTS / finest);
-      reference = timeReference(remesh(pb, nRef, REFERENCE_DEGREE), steps);
-      const half = timeReference(remesh(pb, nRef / 2, REFERENCE_DEGREE), steps);
+      const nRef = referenceElements(pb, finest);
+      reference = timeReference(remesh(pb, nRef, referenceDegree(pb)), steps);
+      const half = timeReference(remesh(pb, nRef / 2, referenceDegree(pb)), steps);
       spaceUncertainty = errorBetween(half.mesh, last(half), reference.mesh, last(reference));
-      out.reference = { n: nRef, p: REFERENCE_DEGREE };
+      out.reference = { n: nRef, p: referenceDegree(pb) };
     }
     for (const n of meshes) {
       const r = timeReference(remesh(pb, n), steps), floor = floors(scaleOf(r), r.mesh.h);
@@ -497,18 +527,18 @@ function transientError(core, solver) {
     const base = Math.min(stepsOf(pb), room), levels = Array.from({ length: TIME_LEVELS }, (_, k) => base * 2 ** k);
     const out = { kind: exact ? 'exact' : 'reference', available: false, meshes, levels, rows: [], applicability: theoryNotes(pb), notes: [] };
     if (meshes.length < 2) {
-      out.reason = `The exploration needs at least two meshes of at most 16 elements (piecewise α on ${pb.n} elements leaves fewer).`;
+      out.reason = `The exploration needs at least two meshes of at most 16 elements (the piecewise material on ${pb.n} elements leaves fewer).`;
       return out;
     }
     if (stepsOf(pb) > room) out.notes.push(`Your run uses ${stepsOf(pb)} steps; the exploration starts from ${room} steps so that its references stay within ${MAX_STEPS} steps.`);
     const referenceSteps = base * TIME_REFERENCE;
     let fine = null, fineUncertainty = null;
     if (!exact) {
-      const finest = meshes[meshes.length - 1], nRef = finest * Math.floor(MAX_ELEMENTS / finest);
-      fine = timeReference(remesh(pb, nRef, REFERENCE_DEGREE), referenceSteps);
-      const half = timeReference(remesh(pb, nRef / 2, REFERENCE_DEGREE), referenceSteps);
+      const nRef = referenceElements(pb, meshes[meshes.length - 1]);
+      fine = timeReference(remesh(pb, nRef, referenceDegree(pb)), referenceSteps);
+      const half = timeReference(remesh(pb, nRef / 2, referenceDegree(pb)), referenceSteps);
       fineUncertainty = errorBetween(half.mesh, last(half), fine.mesh, last(fine));
-      out.reference = { n: nRef, p: REFERENCE_DEGREE, steps: referenceSteps };
+      out.reference = { n: nRef, p: referenceDegree(pb), steps: referenceSteps };
     }
     for (const n of meshes) {
       const mesh = remesh(pb, n), semi = timeReference(mesh, referenceSteps), coarser = timeReference(mesh, referenceSteps / 2);

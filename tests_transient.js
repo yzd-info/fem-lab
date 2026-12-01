@@ -220,9 +220,9 @@ for (const [name, exact, bcs] of convergenceCases) {
 {
   const bad = [
     ['θ > 1', { theta: 1.5 }], ['θ < 0', { theta: -0.1 }], ['Δt = 0', { dt: 0 }], ['süre Δt katı değil', { dt: 0.03, tEnd: 0.1 }], ['süre < Δt', { dt: 1, tEnd: 0.5 }],
-    ['20000 adımdan fazla', { dt: 1e-6, tEnd: 1 }], ['P4 (doğrulanmadı)', { p: 4 }], ['p = 0', { p: 0 }], ['n = 65', { n: 65, alpha: Array(65).fill(1) }], ['n = 2.5', { n: 2.5, alpha: [1, 1] }],
+    ['20000 adımdan fazla', { dt: 1e-6, tEnd: 1 }], ['p = 5 (desteklenmiyor)', { p: 5 }], ['p = 0', { p: 0 }], ['n = 65', { n: 65, alpha: Array(65).fill(1) }], ['n = 2.5', { n: 2.5, alpha: [1, 1] }],
     ['α sayısı eksik', { alpha: [1] }], ['α ≤ 0', { alpha: [1, 1, 0, 1] }], ['ρc_p ≤ 0', { rhoCp: 0 }], ['L < 0', { L: -1 }], ['h < 0', { left: convection(-1, 0) }],
-    ['bilinmeyen koşul türü', { left: { type: 'flux', value: () => 0 } }], ['sınır değeri fonksiyon değil', { left: { type: 'dirichlet', value: 3 } }],
+    ['bilinmeyen koşul türü', { left: { type: 'radiation', value: () => 0 } }], ['sınır değeri fonksiyon değil', { left: { type: 'dirichlet', value: 3 } }],
     ['T₀ yok', { T0: undefined }], ['T₀ sonlu değil', { T0: (x) => 1 / x }], ['sınır değeri sonlu değil', { right: dirichlet((t) => (t > 0.05 ? NaN : 0)) }]
   ];
   for (const [name, patch] of bad) {

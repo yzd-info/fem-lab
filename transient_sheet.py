@@ -1,0 +1,897 @@
+#!/usr/bin/env python3
+"""transient_sheet.py — 1B zamana bağlı ısı iletimi için çözüm kâğıdı (FEM LAB Time Dependent modülü).
+
+Ayrı bir kâğıt altyapısı DEĞİLDİR: güvenli ayrıştırıcı, sayı/matris biçimleyicileri, şekil fonksiyonu türetimi ve LaTeX
+belgesi fem_sheet.py'dendir; sunucu yolu (/api/sheet, /api/pdf), "## başlık / $$formül$$" blok biçimi ve MathJax gösterimi
+statik çözücüyle aynıdır. fem_sheet.main, module = 'transient' istekleri buraya verir.
+
+İKİNCİ UYGULAMA: tarayıcı çekirdeği (transient_core.js) bu dosyayla kod paylaşmaz. Buradaki montaj, zaman adımlama ve
+denge hesabı Python'da yeniden yazılmıştır; sayfa iki sonucu yan yana gösterir. İki uygulama AYNI formülü gerçekler:
+uyuşmaları formülün doğruluğunu kanıtlamaz (onu testlerdeki analitik ve üretilmiş çözümler sınar).
+
+PROBLEM VE İŞARET KURALI transient_core.js başlığındakiyle aynıdır:
+    ρc_p ∂T/∂t = ∂/∂x(k ∂T/∂x) + Q            (ya da  ∂T/∂t = ∂/∂x(α ∂T/∂x) + Q/(ρc_p))
+    n dış normal, q = k ∂T/∂n çubuğa giren akı; taşınımda q = h (T∞ − T).
+
+SAYILAR: sabit katsayılı eleman matrisleri KESİN (rasyonel) yazılır. Değişken katsayı ve kaynak integralleri 16 noktalı
+Gauss–Legendre ile alınır (31. dereceye kadar polinomda tam) ve "≈" ile işaretlenir. Zaman adımlama çift duyarlıktır.
+
+BÖLÜM HARİTASI: 1. girdi · 2. kuadratür ve bant cebiri · 3. uzay · 4. zaman ve denge · 5. analitik çözüm ·
+6. kâğıt · 7. giriş
+"""
+import math
+import textwrap
+
+import sympy as sp
+
+import fem_sheet as base
+from fem_sheet import UserError, dec, tex_matrix, tex_column
+
+x, s = base.x, base.s
+t = sp.Symbol('t', real=True)
+MAX_ELEMENTS, MAX_STEPS, GAUSS_POINTS = 64, 20000, 16
+SIDES = ('left', 'right')
+BC_TYPES = ('dirichlet', 'flux', 'convection', 'insulated')
+MATRIX_LIMIT = 65          # çapraz kontrol için gönderilen en büyük düğüm sayısı
+
+
+# ---------- 1. GİRDİ ----------
+def number(text, label):
+    """Sayı alanı: tarayıcıdaki Number() ile aynı yazımlar (1.125e-5 dahil). Değer tam kesir olarak saklanır."""
+    raw = str(text if text is not None else '').strip()
+    if not raw:
+        raise UserError(f'{label}: enter a value.')
+    try:
+        value = float(raw)
+    except ValueError:
+        raise UserError(f'{label}: "{raw[:40]}" is not a number.')
+    if not math.isfinite(value):
+        raise UserError(f'{label}: "{raw[:40]}" is not a number.')
+    # Kesir HAM METİNDEN değil, sonlu olduğu görülen sayının en kısa yazımından kurulur: '1e-999999999' gibi bir girdi
+    # milyar basamaklı bir tam sayı üretmeye çalışırdı. Tarayıcı da aynı çift duyarlıklı sayıyı kullanır.
+    return sp.Rational(repr(value))
+
+
+def expression(text, variables, label):
+    """İfade alanı. variables: 'x', 't' ya da 'xt'. Ayrıştırma ve beyaz liste fem_sheet.parse'ındır."""
+    raw = str(text if text is not None else '').strip()
+    if not raw:
+        raise UserError(f'{label}: enter an expression or a number.')
+    value = base.parse(raw, label, extra={'t': t})
+    forbidden = [v for v, symbol in (('x', x), ('t', t)) if v not in variables and symbol in value.free_symbols]
+    if forbidden:
+        raise UserError(f'{label}: this must not depend on {forbidden[0]}.')
+    if value.has(sp.zoo, sp.nan, sp.oo, sp.I):
+        raise UserError(f'{label}: the expression is not a finite real function.')
+    return value
+
+
+def numeric(expr, label):
+    """SymPy ifadesi → hızlı Python fonksiyonu f(x, t). Sonlu olmayan ya da karmaşık değer sessizce geçmez."""
+    raw = sp.lambdify((x, t), expr, 'math')
+
+    def f(xv, tv):
+        try:
+            value = float(raw(xv, tv))
+        except (ValueError, ZeroDivisionError, OverflowError, TypeError):
+            raise UserError(f'{label} cannot be evaluated at x = {xv:g}, t = {tv:g}.')
+        if not math.isfinite(value):
+            raise UserError(f'{label} is not finite at x = {xv:g}, t = {tv:g}.')
+        return value
+    return f
+
+
+def per_layer(text, count, label):
+    parts = [v.strip() for v in str(text if text is not None else '').split(';')]
+    if len(parts) not in (1, count):
+        raise UserError(f'{label}: {len(parts)} expressions given for {count} material layer(s).')
+    return [parts[0 if len(parts) == 1 else i] for i in range(count)]
+
+
+def define_problem(form, step):
+    """Form metni (tarayıcıdakiyle aynı alanlar) → problem sözlüğü. Girdi sessizce düzeltilmez."""
+    if not isinstance(form, dict):
+        raise UserError('The request does not contain a problem.')
+    n_value, p_value = number(form.get('n'), 'Elements n'), number(form.get('p'), 'Degree p')
+    if not (n_value.is_Integer and 1 <= n_value <= MAX_ELEMENTS):
+        raise UserError('Elements n: an integer in 1–64.')
+    if not (p_value.is_Integer and 1 <= p_value <= 4):
+        raise UserError('The polynomial degree must be an integer in 1–4.')
+    n, p = int(n_value), int(p_value)
+    L = number(form.get('L'), 'Length L')
+    if not L > 0:
+        raise UserError('L must be a positive number.')
+    theta, dt, t_end = number(form.get('theta'), 'θ'), number(form.get('dt'), 'Time step Δt'), number(form.get('tEnd'), 'Final time')
+    if not 0 <= theta <= 1:
+        raise UserError('θ must satisfy 0 ≤ θ ≤ 1.')
+    if not (dt > 0 and t_end > 0):
+        raise UserError('Δt and the final time must be positive.')
+    ratio = float(t_end / dt)
+    steps = int(round(ratio))
+    if not (steps >= 1 and abs(ratio - steps) <= 1e-9 * steps):
+        raise UserError('The final time must be an integer multiple of Δt.')
+    if steps > MAX_STEPS:
+        raise UserError(f'More than {MAX_STEPS} time steps.')
+    model = 'material' if form.get('model') == 'material' else 'diffusivity'
+    h = L / n
+
+    boundaries = {}
+    for side, label in zip(SIDES, ('Left end', 'Right end')):
+        spec = form.get(side) or {}
+        kind = spec.get('type')
+        if kind not in BC_TYPES:
+            raise UserError(f'{label}: choose a condition type.')
+        bc = {'type': kind, 'value': None, 'h': None}
+        if kind != 'insulated':
+            bc['value'] = expression(spec.get('value'), 't', f'{label} value')
+        if kind == 'convection':
+            bc['h'] = number(spec.get('h'), f'{label} h')
+            if bc['h'] < 0:
+                raise UserError('The convection coefficient must satisfy h ≥ 0.')
+        boundaries[side] = bc
+
+    source_text = str(form.get('source') or '').strip()
+    layers = []
+    if model == 'material':
+        positions = [number(v, 'Interfaces') for v in str(form.get('interfaces') or '').split(',') if v.strip()]
+        if not all(0 < v < L and (i == 0 or v > positions[i - 1]) for i, v in enumerate(positions)):
+            raise UserError('Interfaces: give increasing positions strictly inside (0, L).')
+        for v in positions:
+            r = float(v / h)
+            if abs(r - round(r)) > 1e-9 * max(1.0, r) or not 0 < round(r) < n:
+                raise UserError('A material interface falls inside an element. Interfaces must lie on element boundaries.')
+        count = len(positions) + 1
+        fields = {key: per_layer(form.get(key), count, label) for key, label in (('k', 'k(x)'), ('rho', 'ρ(x)'), ('cp', 'c_p(x)'))}
+        ends = positions + [L]
+        for i in range(count):
+            layers.append({'from': positions[i - 1] if i else sp.Integer(0), 'to': ends[i],
+                           **{key: expression(fields[key][i], 'x', key) for key in fields}})
+        rho_cp = None
+    sources = []
+    if source_text:
+        parts = per_layer(source_text, len(layers) if layers else 1, 'Heat source Q')
+        sources = [expression(part, 'xt', 'Heat source Q(x,t)') for part in parts]
+    uses_rho_cp = model == 'diffusivity' and (bool(sources) or any(boundaries[side]['type'] in ('convection', 'flux') for side in SIDES))
+    alphas = None
+    if model == 'diffusivity':
+        items = [v for v in str(form.get('alpha') or '').split(',') if v.strip()]
+        if not items:
+            raise UserError('α: enter a value (or one value per element).')
+        values = [number(v, 'α') for v in items]
+        if len(values) not in (1, n):
+            raise UserError(f'α: {len(values)} values given for {n} elements.')
+        alphas = values * n if len(values) == 1 else values
+        if not all(a > 0 for a in alphas):
+            raise UserError('α must be positive.')
+        rho_cp = number(form.get('rhoCp'), 'ρc_p') if uses_rho_cp else sp.Integer(1)
+        if not rho_cp > 0:
+            raise UserError('ρc_p must be positive.')
+    initial = expression(form.get('T0'), 'x', 'Initial condition T₀(x)')
+    if not 0 <= step < steps:
+        raise UserError(f'The step to show must be between 0 and {steps - 1}.')
+    return {'model': model, 'n': n, 'p': p, 'L': L, 'h': h, 'theta': theta, 'dt': dt, 't_end': t_end, 'steps': steps, 'step': step,
+            'layers': layers, 'alphas': alphas, 'rho_cp': rho_cp, 'uses_rho_cp': uses_rho_cp, 'sources': sources,
+            'left': boundaries['left'], 'right': boundaries['right'], 'T0': initial,
+            'scale': sp.Integer(1) if model == 'material' else 1 / rho_cp}
+
+
+# ---------- 2. KUADRATÜR VE BANT CEBİRİ ----------
+def gauss_legendre(m):
+    """Legendre köklerinden m noktalı Gauss kuralı [−1, 1] üzerinde (Newton)."""
+    points, weights = [], []
+    for i in range(m):
+        z = math.cos(math.pi * (i + 0.75) / (m + 0.5))
+        for _ in range(100):
+            p0, p1 = 1.0, z
+            for k in range(2, m + 1):
+                p0, p1 = p1, ((2 * k - 1) * z * p1 - (k - 1) * p0) / k
+            slope = m * (z * p1 - p0) / (z * z - 1)
+            delta = p1 / slope
+            z -= delta
+            if abs(delta) < 1e-15:
+                break
+        points.append(z)
+        weights.append(2 / ((1 - z * z) * slope * slope))
+    return points, weights
+
+
+def band_cholesky(S, band):
+    """Simetrik pozitif tanımlı bant matrisin Cholesky ayrışımı; tanımlı değilse None."""
+    size = len(S)
+    L = [[0.0] * (band + 1) for _ in range(size)]
+    for j in range(size):
+        d = S[j][j] - sum(L[j][j - k] ** 2 for k in range(max(0, j - band), j))
+        if not (d > 0 and math.isfinite(d)):
+            return None
+        L[j][0] = math.sqrt(d)
+        for i in range(j + 1, min(size, j + band + 1)):
+            v = S[i][j] - sum(L[i][i - k] * L[j][j - k] for k in range(max(0, i - band), j))
+            L[i][i - j] = v / L[j][0]
+    return L
+
+
+def cholesky_solve(L, band, b):
+    size = len(b)
+    y = list(b)
+    for i in range(size):
+        row = L[i]
+        for k in range(max(0, i - band), i):
+            y[i] -= row[i - k] * y[k]
+        y[i] /= row[0]
+    for i in range(size - 1, -1, -1):
+        for k in range(i + 1, min(size, i + band + 1)):
+            y[i] -= L[k][k - i] * y[k]
+        y[i] /= L[i][0]
+    return y
+
+
+def band_matvec(A, v, band):
+    size = len(v)
+    out = [0.0] * size
+    for i in range(size):
+        lo, hi = max(0, i - band), min(size, i + band + 1)
+        out[i] = sum(a * b for a, b in zip(A[i][lo:hi], v[lo:hi]))
+    return out
+
+
+# ---------- 3. UZAY ----------
+class Space:
+    """Ağ, eleman katsayıları, montaj, yük ve durağan işlemler. Kuadratür noktaları eleman içindedir."""
+
+    def __init__(self, pb):
+        self.pb = pb
+        n, p = pb['n'], pb['p']
+        self.p, self.count = p, n * p + 1
+        L, h = float(pb['L']), float(pb['h'])
+        self.length, self.h = L, h
+        self.nodes = [L if i == self.count - 1 else i * h / p for i in range(self.count)]
+        H = sp.Symbol('H', positive=True)
+        N, dN = base.lagrange_basis(p, H)
+        reference = [sp.expand(Nk.subs(s, s * H)) for Nk in N]              # s ∈ [0, 1] referans biçimi
+        self.ref_basis = reference
+        self.ref_M = sp.Matrix(p + 1, p + 1, lambda i, j: sp.integrate(reference[i] * reference[j], (s, 0, 1)))
+        self.ref_K = sp.Matrix(p + 1, p + 1, lambda i, j: sp.integrate(sp.diff(reference[i], s) * sp.diff(reference[j], s), (s, 0, 1)))
+        points, weights = gauss_legendre(GAUSS_POINTS)
+        u = [(z + 1) / 2 for z in points]
+        shapes = [sp.lambdify(s, Nk, 'math') for Nk in reference]
+        slopes = [sp.lambdify(s, sp.diff(Nk, s), 'math') for Nk in reference]
+        self.rule = [(ui, w / 2, [float(f(ui)) for f in shapes], [float(f(ui)) for f in slopes]) for ui, w in zip(u, weights)]
+        self.shapes = shapes
+        scale = float(pb['scale'])
+        self.scale = scale
+        self.M = [[0.0] * self.count for _ in range(self.count)]
+        self.K = [[0.0] * self.count for _ in range(self.count)]
+        self.elements = [self.element(e) for e in range(n)]
+        for e, item in enumerate(self.elements):
+            for i in range(p + 1):
+                for j in range(p + 1):
+                    self.M[e * p + i][e * p + j] += item['M'][i][j]
+                    self.K[e * p + i][e * p + j] += item['K'][i][j]
+        self.H = [[0.0] * self.count for _ in range(self.count)]
+        self.ends = {}
+        for side in SIDES:
+            node = 0 if side == 'left' else self.count - 1
+            bc = pb[side]
+            hbar = float(bc['h']) * scale if bc['type'] == 'convection' else 0.0
+            self.H[node][node] += hbar
+            value = numeric(bc['value'], f'The {side} boundary value') if bc['value'] is not None else None
+            self.ends[side] = {'node': node, 'type': bc['type'], 'hbar': hbar, 'value': value}
+        self.A = [[k + c for k, c in zip(a, b)] for a, b in zip(self.K, self.H)]
+        self.fixed = [self.ends[side]['node'] for side in SIDES if pb[side]['type'] == 'dirichlet']
+        self.free = [i for i in range(self.count) if i not in self.fixed]
+        self.prepare_source()
+
+    def coefficients(self, e):
+        """(k, c, katman no) — SymPy ifadeleri. Yayınım biçiminde c = 1, k = α_e."""
+        pb = self.pb
+        if pb['model'] == 'diffusivity':
+            return pb['alphas'][e], sp.Integer(1), None
+        mid = (sp.Integer(2 * e + 1) / 2) * pb['h']
+        index = next((i for i, layer in enumerate(pb['layers']) if mid < layer['to']), len(pb['layers']) - 1)
+        layer = pb['layers'][index]
+        for key, label in (('k', 'k'), ('rho', 'ρ'), ('cp', 'c_p')):
+            f = numeric(layer[key], label)
+            for q in range(9):
+                xv = (e + q / 8) * float(pb['h'])
+                if not f(xv, 0.0) > 0:
+                    raise UserError(f'{label} must be positive everywhere; at x = {xv:g} it is not.')
+        return layer['k'], sp.together(layer['rho'] * layer['cp']), index
+
+    def element(self, e):
+        k, c, layer = self.coefficients(e)
+        p, h = self.p, self.h
+        constant = not (k.free_symbols or c.free_symbols)
+        kf, cf = numeric(k, 'k'), numeric(c, 'ρc_p')
+        M = [[0.0] * (p + 1) for _ in range(p + 1)]
+        K = [[0.0] * (p + 1) for _ in range(p + 1)]
+        for u, w, N, dN in self.rule:
+            xv = (e + u) * h
+            kv, cv = kf(xv, 0.0), cf(xv, 0.0)
+            if not (kv > 0 and cv > 0):
+                raise UserError(f'k and ρc_p must be positive; check x = {xv:g}.')
+            for i in range(p + 1):
+                for j in range(p + 1):
+                    M[i][j] += w * cv * N[i] * N[j] * h
+                    K[i][j] += w * kv * dN[i] * dN[j] / h
+        return {'M': M, 'K': K, 'k': k, 'c': c, 'constant': constant, 'layer': layer, 'e': e}
+
+    # Kaynak: Q her toplam terimi x'li ve t'li çarpana ayrılabiliyorsa uzay yük vektörleri BİR KEZ hesaplanır
+    # (F_Q(t) = Σ S_i(t) F_i); ayrılamıyorsa her zaman düzeyinde kuadratür yapılır.
+    def prepare_source(self):
+        pb = self.pb
+        self.source_terms, self.source_general = [], None
+        if not pb['sources']:
+            return
+        per_element = []
+        for e in range(pb['n']):
+            index = 0 if len(pb['sources']) == 1 else self.elements[e]['layer']
+            per_element.append(pb['sources'][index])
+        self.element_source = per_element
+        terms = {}
+        for e, Q in enumerate(per_element):
+            for term in sp.Add.make_args(sp.expand(Q)):
+                space_part, time_part = term.as_independent(t, as_Add=False)
+                if x in time_part.free_symbols:
+                    self.source_general = [numeric(q, 'The heat source Q') for q in per_element]
+                    return
+                terms.setdefault(time_part, {}).setdefault(e, []).append(space_part)
+        for time_part, by_element in terms.items():
+            vector = [0.0] * self.count
+            for e, parts in by_element.items():
+                f = numeric(sp.Add(*parts), 'The heat source Q')
+                for u, w, N, _ in self.rule:
+                    value = f((e + u) * self.h, 0.0) * w * self.h * self.scale
+                    for i in range(self.p + 1):
+                        vector[e * self.p + i] += N[i] * value
+            self.source_terms.append((numeric(time_part, 'The heat source Q'), vector))
+
+    def source_vector(self, tv):
+        F = [0.0] * self.count
+        if self.source_general:
+            for e, f in enumerate(self.source_general):
+                for u, w, N, _ in self.rule:
+                    value = f((e + u) * self.h, tv) * w * self.h * self.scale
+                    for i in range(self.p + 1):
+                        F[e * self.p + i] += N[i] * value
+            return F
+        for amplitude, vector in self.source_terms:
+            a = amplitude(0.0, tv)
+            F = [total + a * v for total, v in zip(F, vector)]
+        return F
+
+    def boundary_load(self, side, tv):
+        end = self.ends[side]
+        if end['type'] == 'convection':
+            return end['hbar'] * end['value'](0.0, tv)
+        if end['type'] == 'flux':
+            return self.scale * end['value'](0.0, tv)
+        return 0.0
+
+    def forces(self, tv):
+        source = self.source_vector(tv)
+        F = list(source)
+        ends = {}
+        for side in SIDES:
+            ends[side] = self.boundary_load(side, tv)
+            F[self.ends[side]['node']] += ends[side]
+        return {'F': F, 'source': sum(source), 'ends': ends}
+
+    def lambda_max(self):
+        """A v = λ M v'nin en büyük özdeğeri: λM − A pozitif tanımlılığıyla ikiye bölme."""
+        free = self.free
+        if not free:
+            return None
+        Mf = [[self.M[i][j] for j in free] for i in free]
+        Af = [[self.A[i][j] for j in free] for i in free]
+
+        def above(lam):
+            return band_cholesky([[lam * m - a for m, a in zip(rm, ra)] for rm, ra in zip(Mf, Af)], self.p) is not None
+        lo, hi = 0.0, 1.0
+        while not above(hi):
+            lo, hi = hi, hi * 2
+            if not math.isfinite(hi):
+                raise UserError('The stability estimate failed.')
+        while hi - lo > 1e-12 * hi:
+            mid = (lo + hi) / 2
+            if above(mid):
+                hi = mid
+            else:
+                lo = mid
+        return hi
+
+    def value(self, T, xv):
+        e = min(max(int(math.floor(xv / self.h)), 0), self.pb['n'] - 1)
+        u = xv / self.h - e
+        return sum(float(f(u)) * T[e * self.p + a] for a, f in enumerate(self.shapes))
+
+
+# ---------- 4. ZAMAN VE DENGE ----------
+def march(space, keep):
+    """θ-yöntemi; keep: saklanacak düzeyler. Dönüş: düzeyler, seçili adımın sistemi, enerji ve denge toplamları."""
+    pb = space.pb
+    dt, theta, steps, chosen = float(pb['dt']), float(pb['theta']), pb['steps'], pb['step']
+    M, A, band, free, fixed = space.M, space.A, space.p, space.free, space.fixed
+    lhs = [[m + theta * dt * a for m, a in zip(rm, ra)] for rm, ra in zip(M, A)]
+    rhs_matrix = [[m - (1 - theta) * dt * a for m, a in zip(rm, ra)] for rm, ra in zip(M, A)]
+    factor = band_cholesky([[lhs[i][j] for j in free] for i in free], band) if free else None
+    if free and factor is None:
+        raise UserError('The time step matrix is numerically singular. Check the size of ρc_p, k, h and Δt.')
+    initial = numeric(pb['T0'], 'The initial condition')
+    T = [initial(xv, 0.0) for xv in space.nodes]
+    weights = [sum(row) for row in M]
+    energy = lambda v: sum(w * a for w, a in zip(weights, v))
+    levels = {0: list(T)}
+    previous = space.forces(0.0)
+    start_energy = now_energy = energy(T)
+    totals = {'source': 0.0, 'left': 0.0, 'right': 0.0, 'relative': 0.0}
+    system, chosen_record = None, None
+    dirichlet = [(space.ends[side]['node'], space.ends[side]['value']) for side in SIDES if space.ends[side]['type'] == 'dirichlet']
+    t_end = float(pb['t_end'])
+    for k in range(1, steps + 1):
+        tv = t_end if k == steps else k * dt
+        now = space.forces(tv)
+        load = [dt * (theta * a + (1 - theta) * b) for a, b in zip(now['F'], previous['F'])]
+        full = [a + b for a, b in zip(band_matvec(rhs_matrix, T, band), load)]
+        values = [(node, f(0.0, tv)) for node, f in dirichlet]
+        new = [0.0] * space.count
+        for node, v in values:
+            new[node] = v
+        if free:
+            reduced = [full[i] - sum(lhs[i][node] * v for node, v in values) for i in free]
+            for i, v in zip(free, cholesky_solve(factor, band, reduced)):
+                new[i] = v
+        if not all(math.isfinite(v) for v in new):
+            raise UserError(f'The solution is not finite at t = {tv:g}: the computation is unstable or overflows.')
+        mixed = [theta * a + (1 - theta) * b for a, b in zip(new, T)]
+        record = {'source': theta * now['source'] + (1 - theta) * previous['source']}
+        for side in SIDES:
+            end = space.ends[side]
+            i = end['node']
+            given = theta * now['ends'][side] + (1 - theta) * previous['ends'][side]
+            if end['type'] == 'dirichlet':
+                lo, hi = max(0, i - band), min(space.count, i + band + 1)
+                record[side] = sum(M[i][j] * (new[j] - T[j]) / dt + A[i][j] * mixed[j] for j in range(lo, hi)) - (theta * now['F'][i] + (1 - theta) * previous['F'][i])
+            else:
+                record[side] = given - end['hbar'] * mixed[i] if end['type'] == 'convection' else given
+        new_energy = energy(new)
+        residual = (new_energy - now_energy) - dt * (record['source'] + record['left'] + record['right'])
+        size = sum(abs(w * v) for w, v in zip(weights, new)) + dt * sum(abs(record[key]) for key in ('source', 'left', 'right'))
+        totals['relative'] = max(totals['relative'], abs(residual) / size if size else abs(residual))
+        for key in ('source', 'left', 'right'):
+            totals[key] += dt * record[key]
+        if k - 1 == chosen:
+            matrix = [list(row) for row in lhs]
+            b = list(full)
+            for node, v in values:
+                matrix[node] = [1.0 if j == node else 0.0 for j in range(space.count)]
+                b[node] = v
+            gap = max(abs(sum(a * c for a, c in zip(row, new)) - bi) for row, bi in zip(matrix, b))
+            magnitude = max(max(sum(abs(a * c) for a, c in zip(row, new)), abs(bi)) for row, bi in zip(matrix, b))
+            system = {'t0': (k - 1) * dt, 't1': tv, 'A': matrix, 'b': b, 'F0': previous['F'], 'F1': now['F'], 'previous': list(T), 'next': list(new),
+                      'free_rhs': [full[i] - sum(lhs[i][node] * v for node, v in values) for i in free],
+                      'free_lhs': [[lhs[i][j] for j in free] for i in free], 'residual': gap / magnitude if magnitude else gap}
+            chosen_record = dict(record, residual=residual, energy0=now_energy, energy1=new_energy)
+            levels[k] = list(new)
+        T, previous, now_energy = new, now, new_energy
+        if k in keep:
+            levels[k] = list(new)
+    totals['change'] = now_energy - start_energy
+    totals['residual'] = totals['change'] - totals['source'] - totals['left'] - totals['right']
+    return {'levels': levels, 'final': T, 'system': system, 'step_record': chosen_record, 'energy0': start_energy, 'energy_end': now_energy, 'totals': totals}
+
+
+# ---------- 5. ANALİTİK ÇÖZÜM ----------
+def verify_exact(pb, candidate):
+    """Kullanıcının T(x,t) ifadesi: güçlü denklem, başlangıç ve iki sınır koşulu SymPy ile. Önce sembolik sadeleştirme;
+    sadeleşmezse 30 basamakla örnek noktalarda değerlendirme (kanıt değildir ve öyle yazılır)."""
+    if pb['model'] == 'material':
+        if len(pb['layers']) > 1:
+            return {'status': 'not_checked', 'reason': 'layered materials: one closed-form expression is not checked against interface conditions'}
+        layer = pb['layers'][0]
+        k, c = layer['k'], layer['rho'] * layer['cp']
+    else:
+        if len(set(pb['alphas'])) > 1:
+            return {'status': 'not_checked', 'reason': 'piecewise α: not checked against interface conditions'}
+        k, c = pb['alphas'][0], sp.Integer(1)
+    scale = pb['scale']
+    Q = pb['sources'][0] * scale if pb['sources'] else sp.Integer(0)
+    u = candidate
+    conditions = [('equation', c * sp.diff(u, t) - sp.diff(k * sp.diff(u, x), x) - Q, 'xt'), ('initial condition', u.subs(t, 0) - pb['T0'], 'x')]
+    for side, xb, normal in (('left', sp.Integer(0), -1), ('right', pb['L'], 1)):
+        bc = pb[side]
+        flux = (k * sp.diff(u, x) * normal).subs(x, xb)
+        if bc['type'] == 'dirichlet':
+            residual = u.subs(x, xb) - bc['value']
+        elif bc['type'] == 'flux':
+            residual = flux - bc['value'] * scale
+        elif bc['type'] == 'insulated':
+            residual = flux
+        else:
+            residual = flux - bc['h'] * scale * (bc['value'] - u.subs(x, xb))
+        conditions.append((f'{side} boundary condition', residual, 't'))
+    all_symbolic = True
+    xs = [pb['L'] * sp.Rational(v, 10000) for v in (713, 3317, 5893, 8461)]
+    ts = [pb['t_end'] * sp.Rational(v, 1000) for v in (54, 463, 977)]
+    for name, residual, variables in conditions:
+        if sp.simplify(residual) == 0:
+            continue
+        all_symbolic = False
+        points = [{x: a, t: b} for a in xs for b in ts] if variables == 'xt' else [{x: a} for a in xs] if variables == 'x' else [{t: b} for b in ts]
+        for point in points:
+            try:
+                value = abs(complex(sp.N(residual.subs(point), 30)))
+                size = max(1.0, abs(complex(sp.N(u.subs({x: point.get(x, 0), t: point.get(t, 0)}), 30))))
+            except (TypeError, ValueError):
+                return {'status': 'not_checked', 'reason': f'the {name} residual could not be evaluated'}
+            if not value <= 1e-18 * size:
+                return {'status': 'rejected', 'reason': f'it does not satisfy the {name}'}
+    return {'status': 'verified_symbolic' if all_symbolic else 'verified_numeric', 'reason': ''}
+
+
+def exact_errors(space, T, u, t_end):
+    f = numeric(u, 'The exact solution')
+    nodal = max(abs(v - f(xv, t_end)) for v, xv in zip(T, space.nodes))
+    total = 0.0
+    for e in range(space.pb['n']):
+        for q, w, N, _ in space.rule:
+            uh = sum(N[a] * T[e * space.p + a] for a in range(space.p + 1))
+            total += w * space.h * (uh - f((e + q) * space.h, t_end)) ** 2
+    return {'nodal': nodal, 'l2': math.sqrt(total)}
+
+
+# ---------- 6. KÂĞIT ----------
+def num(v):
+    return dec(v)
+
+
+def sci(v):
+    """Kalıntılar için: dec() 1e-14 altını '0' yazar; denge ve çözüm kalıntısının büyüklüğü görünür kalmalıdır."""
+    if v == 0:
+        return '0'
+    mantissa, exponent = f'{v:.1e}'.split('e')
+    return f'{mantissa}\\times 10^{{{int(exponent)}}}'
+
+
+def mat(rows):
+    return tex_matrix(rows, num)
+
+
+def col(values):
+    return tex_column(values, num)
+
+
+def lx(value):
+    return sp.latex(value)
+
+
+def words(text, width=92):
+    """Metin satırları. fem_sheet.text_block yalnız virgülden böler; uzun cümle .tex'te okunmayacak kadar küçülürdü,
+    bu yüzden burada SÖZCÜK sınırından bölünür. Metin kipinde (text komutu içinde) alt çizgi LaTeX hatasıdır; c_p alt simge karakteriyle yazılır."""
+    lines = textwrap.wrap(text.replace('c_p', 'cₚ'), width, break_long_words=False, break_on_hyphens=False)
+    if len(lines) == 1:
+        return f'\\text{{{lines[0]}}}'
+    return '\\begin{aligned} ' + ' \\\\ '.join(f'&\\text{{{line}}}' for line in lines) + ' \\end{aligned}'
+
+
+def data_tex(value):
+    """Kullanıcının verdiği sayı: tam sayı ya da basit kesir olduğu gibi, ondalık girişler ondalık gösterilir."""
+    value = sp.sympify(value)
+    if value.is_Rational and not value.is_Integer and value.q > 1000:
+        return dec(value)
+    return lx(value)
+
+
+def boundary_lines(pb, side):
+    bc = pb[side]
+    point = '0' if side == 'left' else data_tex(pb['L'])
+    normal = '-\\partial T/\\partial x' if side == 'left' else '\\partial T/\\partial x'
+    k = 'k' if pb['model'] == 'material' else '\\alpha'
+    if bc['type'] == 'dirichlet':
+        return (f'x = {point}:\\qquad T = {lx(bc["value"])}\\qquad \\text{{(prescribed temperature, Dirichlet; essential)}}')
+    if bc['type'] == 'flux':
+        return (f'x = {point}:\\qquad k\\,\\frac{{\\partial T}}{{\\partial n}} = q(t) = {lx(bc["value"])},\\quad \\frac{{\\partial}}{{\\partial n}} = {normal}'
+                '\\qquad \\text{(prescribed heat flux into the rod, Neumann; natural)}')
+    if bc['type'] == 'insulated':
+        return f'x = {point}:\\qquad {k}\\,\\frac{{\\partial T}}{{\\partial n}} = 0\\qquad \\text{{(insulated; natural)}}'
+    return (f'x = {point}:\\qquad -k\\,\\frac{{\\partial T}}{{\\partial n}} = h\\,\\big(T - T_\\infty\\big),\\quad h = {data_tex(bc["h"])},\\quad T_\\infty = {lx(bc["value"])}'
+            '\\qquad \\text{(convection, Robin; natural)}')
+
+
+def weak_boundary_term(pb, side):
+    """Sınır teriminin o uçtaki koşuldan sonra aldığı biçim ve denklemdeki yeri."""
+    bc = pb[side]
+    over = '' if pb['model'] == 'material' else '/\\rho c_p'
+    point = '0' if side == 'left' else 'L'
+    name = f'x = {point}:\\qquad '
+    if bc['type'] == 'dirichlet':
+        return name + f'v({point}) = 0,\\ T({point}, t) = g(t)\\qquad \\text{{(the boundary term vanishes; the node equation is replaced by }} T_b = g\\text{{)}}'
+    if bc['type'] == 'insulated':
+        return name + f'v({point})\\,k\\,\\partial T/\\partial n = 0\\qquad \\text{{(no contribution)}}'
+    if bc['type'] == 'flux':
+        return name + f'v({point})\\,k\\,\\partial T/\\partial n = v({point})\\,q(t)\\quad\\Rightarrow\\quad F_b \\mathrel{{+}}= q(t){over}\\qquad \\text{{(right-hand side only)}}'
+    return (name + f'v({point})\\,k\\,\\partial T/\\partial n = v({point})\\,h\\,(T_\\infty - T)\\quad\\Rightarrow\\quad H_{{bb}} \\mathrel{{+}}= h{over},\\quad F_b \\mathrel{{+}}= h\\,T_\\infty{over}'
+            '\\qquad \\text{(system matrix and right-hand side)}')
+
+
+def rows_of(space, e):
+    return [e * space.p + a for a in range(space.p + 1)]
+
+
+def build_sheet(pb, space, run, exact, lambda_max):
+    blocks = []
+    add = blocks.append
+    D = lambda body: add(f'$${body}$$')
+    counter = [0]
+
+    def section(title):
+        counter[0] += 1
+        add(f'## {counter[0]}. {title}')
+
+    material = pb['model'] == 'material'
+    p, n, count, theta, dt, steps, chosen = pb['p'], pb['n'], space.count, float(pb['theta']), float(pb['dt']), pb['steps'], pb['step']
+    t_end = float(pb['t_end'])
+    k_name = 'k' if material else '\\alpha'
+    c_name = '\\rho c_p\\,' if material else ''
+    over = '' if material else '/(\\rho c_p)'
+    sources = bool(pb['sources'])
+
+    section('Physical problem')
+    D(words('Transient heat conduction in a rod of constant cross-section, one space dimension: find the temperature T(x, t).'))
+    D(f'0 < x < L = {data_tex(pb["L"])},\\qquad 0 < t \\le t_{{end}} = {data_tex(pb["t_end"])}')
+    D(words('Heat is stored in the material, moves along the rod by conduction, '
+            + ('is generated or removed inside the rod by the source Q, ' if sources else 'there is no internal heat source, ')
+            + 'and crosses the two ends according to the boundary conditions.'))
+
+    section('Governing equation')
+    if material:
+        D('\\rho(x)\\,c_p(x)\\,\\frac{\\partial T}{\\partial t} = \\frac{\\partial}{\\partial x}\\Big(k(x)\\,\\frac{\\partial T}{\\partial x}\\Big)' + (' + Q(x, t)' if sources else ''))
+    else:
+        D('\\frac{\\partial T}{\\partial t} = \\frac{\\partial}{\\partial x}\\Big(\\alpha\\,\\frac{\\partial T}{\\partial x}\\Big)' + (' + \\frac{Q(x, t)}{\\rho c_p}' if sources else ''))
+        D(words('Diffusivity form of the textbook (α = k/(ρc_p)): physical data h, q and Q are divided by ρc_p. For elements with different α the interface condition is continuity of α ∂T/∂x, which is the physical heat flux only if ρc_p is the same everywhere.'))
+    D(words('Sign convention: n is the outward normal (n = −1 at x = 0, +1 at x = L). The heat flux vector is −k ∂T/∂x, and q = k ∂T/∂n is the heat flux INTO the rod (positive q adds heat).'))
+    if sources:
+        if len(pb['sources']) == 1:
+            D(f'Q(x, t) = {lx(pb["sources"][0])}')
+        else:
+            for layer, Q in zip(pb['layers'], pb['sources']):
+                D(f'{data_tex(layer["from"])} < x < {data_tex(layer["to"])}:\\qquad Q = {lx(Q)}')
+
+    section('Initial condition')
+    D(f'T(x, 0) = T_0(x) = {lx(pb["T0"])}')
+    D('T_j(0) = T_0(x_j)\\qquad \\text{(nodal interpolation of the initial data)}')
+    for side in SIDES:
+        if pb[side]['type'] == 'dirichlet':
+            node = space.ends[side]['node']
+            start = run['levels'][0][node]
+            given = space.ends[side]['value'](0.0, 0.0)
+            if abs(start - given) > 1e-9 * max(1.0, abs(given)):
+                D(words(f'The initial value {start:g} and the prescribed temperature {given:g} disagree at x = {space.nodes[node]:g}. The data are not changed: the initial state keeps T0, the prescribed value acts from the first step. The exact solution is then not smooth at t = 0.'))
+
+    section('Boundary conditions')
+    for side in SIDES:
+        D(boundary_lines(pb, side))
+    if all(pb[side]['type'] in ('flux', 'insulated') or (pb[side]['type'] == 'convection' and pb[side]['h'] == 0) for side in SIDES):
+        D(words('Neither end fixes the temperature level. The time dependent problem is still uniquely solvable (the initial condition fixes the level); no artificial Dirichlet condition is added. Only the separate STEADY problem would be singular.'))
+
+    section('Material properties')
+    if material:
+        rows = ' \\\\ '.join(f'{{[}}{data_tex(layer["from"])},\\ {data_tex(layer["to"])}{{]}} & {lx(layer["k"])} & {lx(layer["rho"])} & {lx(layer["cp"])}' for layer in pb['layers'])
+        D(f'\\begin{{array}}{{c|c|c|c}} \\text{{layer}} & k(x) & \\rho(x) & c_p(x) \\\\ \\hline {rows} \\end{{array}}')
+        if len(pb['layers']) > 1:
+            D(words('Interfaces lie on element ends, so each element integrates a single material. At an interface T is continuous (shared node) and the weak form imposes continuity of the heat flux k ∂T/∂x naturally; the computed flux of the finite element solution is continuous only in the limit of mesh refinement (it is exactly continuous in special cases).'))
+    else:
+        distinct = pb['alphas'] if len(pb['alphas']) <= 8 else pb['alphas'][:4] + [None] + pb['alphas'][-1:]
+        D('\\alpha^{(e)} = \\big(' + ',\\ '.join('\\dots' if a is None else data_tex(a) for a in distinct) + '\\big)')
+        if pb['uses_rho_cp']:
+            D(f'\\rho c_p = {data_tex(pb["rho_cp"])}')
+
+    section('Assumptions and scope')
+    for line in ('One-dimensional conduction; constant cross-section (all heat quantities per unit cross-section area).',
+                 'Material properties do not depend on temperature or time (linear problem); no radiation, no phase change.',
+                 'k > 0 and ρc_p > 0 (checked at sample and quadrature points), convection coefficient h ≥ 0.',
+                 'Galerkin method with equally spaced Lagrange nodes, equal elements, consistent (not lumped) mass matrix, constant time step.'):
+        D(words(line))
+
+    section('Weak form: derivation')
+    D(f'\\text{{multiply by a test function }} v(x) \\text{{ and integrate:}}\\quad \\int_0^L v\\,{c_name}\\frac{{\\partial T}}{{\\partial t}}\\,dx = \\int_0^L v\\,\\frac{{\\partial}}{{\\partial x}}\\Big({k_name}\\,\\frac{{\\partial T}}{{\\partial x}}\\Big)dx'
+      + (f' + \\int_0^L v\\,Q{over}\\,dx' if sources else ''))
+    D(f'\\int_0^L v\\,\\frac{{\\partial}}{{\\partial x}}\\Big({k_name}\\,\\frac{{\\partial T}}{{\\partial x}}\\Big)dx = \\Big[v\\,{k_name}\\,\\frac{{\\partial T}}{{\\partial x}}\\Big]_0^L - \\int_0^L {k_name}\\,\\frac{{dv}}{{dx}}\\,\\frac{{\\partial T}}{{\\partial x}}\\,dx\\qquad \\text{{(integration by parts, once)}}')
+    D(f'\\Big[v\\,{k_name}\\,\\frac{{\\partial T}}{{\\partial x}}\\Big]_0^L = v(L)\\,{k_name}\\frac{{\\partial T}}{{\\partial n}}\\Big|_L + v(0)\\,{k_name}\\frac{{\\partial T}}{{\\partial n}}\\Big|_0\\qquad \\big(\\partial/\\partial n = -\\partial/\\partial x \\text{{ at }} x = 0\\big)')
+    D(f'\\int_0^L v\\,{c_name}\\frac{{\\partial T}}{{\\partial t}}\\,dx + \\int_0^L {k_name}\\,v\'\\,\\frac{{\\partial T}}{{\\partial x}}\\,dx = ' + (f'\\int_0^L v\\,Q{over}\\,dx + ' if sources else '')
+      + f'\\sum_{{b \\in \\{{0, L\\}}}} v(b)\\,{k_name}\\frac{{\\partial T}}{{\\partial n}}\\Big|_b')
+
+    section('Boundary terms')
+    for side in SIDES:
+        D(weak_boundary_term(pb, side))
+
+    section('Spatial discretization')
+    D('T(x, t) \\approx T_h(x, t) = \\sum_{j=1}^{N} N_j(x)\\,T_j(t),\\qquad v = N_i\\ \\text{(Galerkin: weighting functions = basis functions)}')
+    D('\\mathbf{M}\\,\\dot{\\mathbf{T}} + (\\mathbf{K} + \\mathbf{H})\\,\\mathbf{T} = \\mathbf{F}(t)')
+    D(f'M_{{ij}} = \\int_0^L {c_name}N_i N_j\\,dx,\\qquad K_{{ij}} = \\int_0^L {k_name}\\,N_i\'\\,N_j\'\\,dx,\\qquad H_{{bb}} = h{over}\\ \\text{{at a convective end}}')
+    D('F_i(t) = ' + (f'\\int_0^L N_i\\,Q{over}\\,dx + ' if sources else '') + f'\\delta_{{ib}}\\,\\big(h\\,T_\\infty(t)\\ \\text{{or}}\\ q(t)\\big){over}')
+
+    section('Mesh and basis functions')
+    D(f'n = {n},\\qquad p = {p},\\qquad h = L/n = {data_tex(pb["h"])},\\qquad N = np + 1 = {count}')
+    nodes = space.nodes if count <= 12 else space.nodes[:5] + [None] + space.nodes[-3:]
+    D('\\big[x_j\\big] = \\big(' + ',\\ '.join('\\dots' if v is None else num(v) for v in nodes) + '\\big),\\qquad \\text{local node } k = 1..p+1 \\text{ of element } e \\to j = (e-1)p + k')
+    H = sp.Symbol('h', positive=True)
+    N_engine, _ = base.lagrange_basis(p, H)
+    D(words('Shape functions on one element, derived from polynomial interpolation. The coefficients a of the derivation are the nodal temperatures of the element.'))
+    for block in base.format_shape(base.shape_function_construction(p, H, N_engine)):
+        D(block)
+
+    section('Element matrices')
+    D(f'M^{{(e)}}_{{ij}} = \\int_0^{{h}} {c_name}N_i(s)\\,N_j(s)\\,ds,\\qquad K^{{(e)}}_{{ij}} = \\int_0^{{h}} {k_name}\\,N_i\'(s)\\,N_j\'(s)\\,ds,\\qquad x = x_e + s')
+    groups = []
+    for item in space.elements:
+        key = (item['k'], item['c']) if item['constant'] else ('variable', item['e'])
+        found = next((g for g in groups if g['key'] == key), None)
+        if found:
+            found['members'].append(item['e'] + 1)
+        else:
+            groups.append({'key': key, 'item': item, 'members': [item['e'] + 1]})
+    shown = groups if len(groups) <= 6 else groups[:3] + [groups[-1]]
+    for group in shown:
+        item = group['item']
+        members = group['members']
+        label = ', '.join(map(str, members)) if len(members) <= 8 else f'{members[0]}, {members[1]}, …, {members[-1]} ({len(members)} elements)'
+        e = item['e'] + 1
+        if item['constant']:
+            D(words(f'Element(s) {label}: constant coefficients, exact integrals.'))
+            value = item['k']
+            if material:
+                D(f'\\rho c_p = {data_tex(item["c"])},\\qquad k = {data_tex(value)}')
+            else:
+                D(f'\\alpha = {data_tex(value)}')
+            mass_factor = item['c'] * pb['h']
+            stiffness_factor = value / pb['h']
+            D(f'M^{{({e})}} = {data_tex(mass_factor)}\\,{tex_matrix(space.ref_M.tolist(), lx)} = {mat(item["M"])}')
+            D(f'K^{{({e})}} = {data_tex(stiffness_factor)}\\,{tex_matrix(space.ref_K.tolist(), lx)} = {mat(item["K"])}')
+        else:
+            D(words(f'Element {e}: variable coefficients, {GAUSS_POINTS}-point Gauss quadrature (approximate values).'))
+            D(f'\\rho c_p(x) = {lx(item["c"])},\\qquad k(x) = {lx(item["k"])}' if material else f'\\alpha = {lx(item["k"])}')
+            D(f'M^{{({e})}} \\approx {mat(item["M"])}')
+            D(f'K^{{({e})}} \\approx {mat(item["K"])}')
+    if len(groups) > len(shown):
+        D(words(f'{len(groups) - len(shown)} further element matrices have the same form and enter the assembly below.'))
+    t0, t1 = run['system']['t0'], run['system']['t1']
+    if sources:
+        element = 0
+        f1 = [0.0] * (p + 1)
+        Q = space.element_source[element]
+        qf = numeric(Q, 'The heat source Q')
+        for u, w, N, _ in space.rule:
+            value = qf((element + u) * space.h, t1) * w * space.h * space.scale
+            for a in range(p + 1):
+                f1[a] += N[a] * value
+        D(f'F^{{(1)}}_{{Q,i}}(t) = \\int_0^h N_i(s)\\,Q(s, t){over}\\,ds,\\qquad F^{{(1)}}_{{Q}}(t = {num(t1)}) \\approx {col(f1)}\\qquad \\text{{(element 1; the others in the same way)}}')
+
+    section('Global assembly')
+    D('\\mathbf{M} = \\mathsf{A}_{e}\\,M^{(e)},\\quad \\mathbf{K} = \\mathsf{A}_{e}\\,K^{(e)}\\qquad \\text{(entries of shared nodes are added)}')
+    D(f'\\mathbf{{M}} = {mat(space.M)}')
+    D(f'\\mathbf{{K}} = {mat(space.K)}')
+    if any(any(row) for row in space.H):
+        D(f'\\mathbf{{H}} = {mat(space.H)}')
+    D(f'\\mathbf{{F}}(t_n = {num(t0)}) = {col(run["system"]["F0"])},\\qquad \\mathbf{{F}}(t_{{n+1}} = {num(t1)}) = {col(run["system"]["F1"])}')
+    if count > base.MATRIX_CAP:
+        D(words(f'Large matrices ({count} × {count}) are abbreviated: first four and last two rows and columns.'))
+
+    section('Time discretization')
+    D('\\dot{\\mathbf{T}} \\approx \\frac{\\mathbf{T}^{n+1} - \\mathbf{T}^{n}}{\\Delta t},\\qquad (\\cdot)_\\theta = \\theta\\,(\\cdot)^{n+1} + (1-\\theta)\\,(\\cdot)^{n}')
+    D(f't_n = n\\,\\Delta t,\\qquad \\Delta t = {data_tex(pb["dt"])},\\qquad {steps}\\ \\text{{steps}}')
+
+    section('θ-method')
+    D('\\big[\\mathbf{M} + \\theta\\Delta t\\,(\\mathbf{K}+\\mathbf{H})\\big]\\mathbf{T}^{n+1} = \\big[\\mathbf{M} - (1-\\theta)\\Delta t\\,(\\mathbf{K}+\\mathbf{H})\\big]\\mathbf{T}^{n} + \\Delta t\\,\\big[\\theta\\,\\mathbf{F}^{n+1} + (1-\\theta)\\,\\mathbf{F}^{n}\\big]')
+    scheme = {1.0: 'backward (implicit) Euler, first order in time', 0.5: 'Crank–Nicolson, second order in time for smooth data', 0.0: 'forward Euler, first order, conditionally stable; the consistent M is still solved at every step'}
+    D(f'\\theta = {data_tex(pb["theta"])}\\qquad ' + words(scheme.get(theta, 'first order in time') + '.'))
+    D('\\text{prescribed temperatures: the row of node } b \\text{ is replaced by } T_b^{n+1} = g(t_{n+1})')
+
+    system = run['system']
+    section(f'Linear system of the step n = {chosen}')
+    D(f't_n = {num(t0)} \\;\\to\\; t_{{n+1}} = {num(t1)},\\qquad \\mathbf{{T}}^{{n}} = {col(system["previous"])}')
+    D(f'\\mathbf{{A}} = {mat(system["A"])},\\qquad \\mathbf{{b}} = {col(system["b"])}')
+    if space.fixed and 0 < len(space.free) <= base.MATRIX_CAP:
+        D(f'\\text{{reduced system (unknown nodes {", ".join(str(i + 1) for i in space.free)}):}}\\quad {mat(system["free_lhs"])}\\,\\mathbf{{T}}_f^{{n+1}} = {col(system["free_rhs"])}')
+    D(f'\\mathbf{{T}}^{{n+1}} = {col(system["next"])},\\qquad \\frac{{\\max|\\mathbf{{A}}\\mathbf{{T}}^{{n+1}} - \\mathbf{{b}}|}}{{\\text{{scale}}}} = {sci(system["residual"])}')
+
+    section('Parameters')
+    rows = [('L', data_tex(pb['L'])), ('n', str(n)), ('p', str(p)), ('h', data_tex(pb['h'])), ('\\text{nodes}', str(count)), ('\\text{free nodes}', str(len(space.free))),
+            ('\\theta', data_tex(pb['theta'])), ('\\Delta t', data_tex(pb['dt'])), ('t_{end}', data_tex(pb['t_end'])), ('\\text{steps}', str(steps))]
+    for side in SIDES:
+        if pb[side]['type'] == 'convection':
+            rows.append((f'h_{{\\text{{{side}}}}}', data_tex(pb[side]['h'])))
+    D('\\begin{array}{c|c} \\text{parameter} & \\text{value} \\\\ \\hline ' + ' \\\\ '.join(f'{a} & {b}' for a, b in rows) + ' \\end{array}')
+
+    section('Numerical results')
+    picked = sorted({0, chosen + 1, steps // 4, steps // 2, 3 * steps // 4, steps} & set(run['levels']))
+    columns = list(range(count)) if count <= 6 else sorted({0, count // 4, count // 2, 3 * count // 4, count - 1})
+    header = ' & '.join(f'T(x={num(space.nodes[j])})' for j in columns)
+    body = ' \\\\ '.join(f'{num(t_end if k == steps else k * dt)} & ' + ' & '.join(num(run['levels'][k][j]) for j in columns) for k in picked)
+    D(f'\\begin{{array}}{{c|{"c" * len(columns)}}} t & {header} \\\\ \\hline {body} \\end{{array}}')
+    D(f'\\mathbf{{T}}(t_{{end}}) = {col(run["final"])}')
+    samples = [pb['L'] * sp.Rational(i, 4) for i in range(5)]
+    D(',\\quad '.join(f'T_h({data_tex(v)}, t_{{end}}) = {num(space.value(run["final"], float(v)))}' for v in samples[:3]))
+    D(',\\quad '.join(f'T_h({data_tex(v)}, t_{{end}}) = {num(space.value(run["final"], float(v)))}' for v in samples[3:]))
+
+    section('Heat balance and numerical checks')
+    totals = run['totals']
+    energy_name = '\\int_0^L \\rho c_p T_h\\,dx' if material else '\\int_0^L T_h\\,dx'
+    D(f'E = {energy_name}\\ ' + ('\\text{(stored energy per unit cross-section)}' if material else '\\text{(stored energy divided by }\\rho c_p\\text{)}'))
+    D(f'E(0) = {num(run["energy0"])},\\qquad E(t_{{end}}) = {num(run["energy_end"])},\\qquad \\Delta E = {num(totals["change"])}')
+    D(f'\\text{{source}} = {num(totals["source"])},\\qquad \\text{{in at }} x=0:\\ {num(totals["left"])},\\qquad \\text{{in at }} x=L:\\ {num(totals["right"])}')
+    D(f'\\Delta E - (\\text{{source}} + q_0 + q_L) = {sci(totals["residual"])},\\qquad \\text{{largest relative residual of one step: }} {sci(totals["relative"])}')
+    record = run['step_record']
+    D(f'\\text{{step }} {chosen}:\\quad E^{{n+1}} - E^{{n}} = {num(record["energy1"] - record["energy0"])},\\quad \\Delta t\\,(S + q_0 + q_L)_\\theta = {num(dt * (record["source"] + record["left"] + record["right"]))}')
+    D(words('Heat flux entering at an end with prescribed temperature is the consistent flux recovered from the equation of that node. The balance is an algebraic consistency check; it says nothing about the discretization error.'))
+    if lambda_max is not None:
+        limit = 2 / ((1 - 2 * theta) * lambda_max) if theta < 0.5 else None
+        D(f'\\lambda_{{max}}\\big((\\mathbf{{K}}+\\mathbf{{H}})v = \\lambda\\mathbf{{M}}v\\big) \\approx {num(lambda_max)},\\qquad ' +
+          (f'\\Delta t_{{cr}} = \\frac{{2}}{{(1-2\\theta)\\lambda_{{max}}}} \\approx {num(limit)}' if limit else '\\text{linearly stable for every } \\Delta t\\ (\\theta \\ge 1/2)'))
+
+    section('Error and verification information')
+    if exact is None:
+        D(words('No exact solution was given. The accuracy of the numbers above is NOT assessed in this sheet. The Error stage of the page estimates the error against refined numerical references (estimates, not bounds).'))
+    elif exact['status'] in ('verified_symbolic', 'verified_numeric'):
+        level = 'verified symbolically' if exact['status'] == 'verified_symbolic' else 'verified numerically at sample points with 30 digits (not a proof)'
+        D(f'T(x, t) = {lx(exact["u"])}')
+        D(words(f'Given exact solution: equation, initial and both boundary conditions {level}.'))
+        D(f'\\max_j |T_j - T(x_j, t_{{end}})| = {num(exact["errors"]["nodal"])},\\qquad \\|T_h - T\\|_{{L^2}}(t_{{end}}) = {num(exact["errors"]["l2"])}')
+        D(words('These are errors of this one computation (space and time together). Convergence orders are studied in the Error stage.'))
+    else:
+        D(f'\\text{{candidate }} {lx(exact["u"])}')
+        D(words(f'The given expression is not used: {exact["reason"]}.'))
+
+    section('Interpretation of the results')
+    start, final = run['levels'][0], run['final']
+    D(words(f'Nodal temperatures lie in [{min(start):.6g}, {max(start):.6g}] at t = 0 and in [{min(final):.6g}, {max(final):.6g}] at t = {t_end:g}.'))
+    parts = [('the source', totals['source']), ('the end x = 0', totals['left']), ('the end x = L', totals['right'])]
+    tolerance = 1e-12 * max(1.0, abs(run['energy0']), abs(run['energy_end']))
+    contributions = '; '.join(f'{name} {"added" if v > tolerance else "removed" if v < -tolerance else "exchanged no net heat"}' + (f' {abs(v):.6g}' if abs(v) > tolerance else '') for name, v in parts)
+    trend = 'rose' if totals['change'] > tolerance else 'fell' if totals['change'] < -tolerance else 'did not change'
+    D(words(f'The stored energy {trend}' + (f' by {abs(totals["change"]):.6g}' if trend != 'did not change' else '') + f': {contributions}.'))
+    if lambda_max is not None:
+        if theta < 0.5 and dt > 2 / ((1 - 2 * theta) * lambda_max):
+            D(words('WARNING: the time step exceeds the stability limit for this θ. The computed values can grow without bound and must not be read as temperatures.'))
+        elif theta < 1 and dt * lambda_max * (1 - theta) > 1:
+            D(words(f'Δt·λmax = {dt * lambda_max:.3g}: the stiffest discrete modes change sign from step to step in this scheme (amplification factor negative). Oscillations in time are possible although the scheme may be stable.'))
+        else:
+            D(words('No discrete mode has a negative amplification factor for this Δt and θ. This does not measure accuracy and does not exclude spatial oscillations of the finite element solution.'))
+    D(words('Stability is not accuracy. To judge accuracy, refine the mesh and the time step and compare, or use a verified exact solution.'))
+
+    section('Limits of this sheet')
+    for line in ('The numbers are floating point results of an independent Python implementation of the same formulas as the browser solver; agreement of the two does not prove the formulation.',
+                 'Quadrature of non-polynomial or non-smooth coefficients and sources is approximate; kinks or jumps inside an element reduce the accuracy.',
+                 'Linear one-dimensional heat conduction only.'):
+        D(words(line))
+    return '\n\n'.join(blocks)
+
+
+# ---------- 7. GİRİŞ ----------
+def make_sheet(payload, symbolic=True):
+    """payload: {form, exact, step}. symbolic=False (süre aşımı sonrası ikinci deneme): analitik denetim atlanır."""
+    try:
+        step = int(payload.get('step', 0))
+    except (TypeError, ValueError):
+        raise UserError('The step to show must be an integer.')
+    pb = define_problem(payload.get('form'), step)
+    space = Space(pb)
+    steps = pb['steps']
+    run = march(space, {steps // 4, steps // 2, 3 * steps // 4, steps})
+    lambda_max = space.lambda_max()
+    exact = None
+    text_exact = str(payload.get('exact') or '').strip()
+    if text_exact:
+        candidate = expression(text_exact, 'xt', 'Exact solution')
+        if symbolic:
+            verdict = verify_exact(pb, candidate)
+        else:
+            verdict = {'status': 'not_checked', 'reason': 'the symbolic check did not finish in time'}
+        exact = {**verdict, 'u': candidate}
+        if verdict['status'].startswith('verified'):
+            exact['errors'] = exact_errors(space, run['final'], candidate, float(pb['t_end']))
+    text = build_sheet(pb, space, run, exact, lambda_max)
+    matrices = {'M': space.M, 'K': space.K, 'H': space.H} if space.count <= MATRIX_LIMIT else None
+    return {'module': 'transient', 'text': text, 'tex': base.build_tex(text), 'nodal': run['final'], 'step': step,
+            'step_nodal': run['system']['next'], 'matrices': matrices, 'energy_end': run['energy_end'], 'totals': run['totals'],
+            'lambda_max': lambda_max,
+            'exact': None if exact is None else {'status': exact['status'], 'reason': exact['reason'], 'errors': exact.get('errors')}}
