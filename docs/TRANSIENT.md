@@ -156,7 +156,7 @@ a bound.
 ### Heat balance and boundary fluxes
 
 E = 1ᵀM T = ∫ ρc_p T_h dx (diffusivity model: ∫ T_h dx). For each step the core records the θ-weighted source and the
-heat entering at each end. At a convective end this is h (T∞ − T_b); at a flux end the given q; at a prescribed
+heat entering at each end. At a convective end this is h (T∞ − T_b) (see below); at a flux end the given q; at a prescribed
 temperature the **consistent flux**, the residual of the equation of that node:
 
     q_b = [ M (Tⁿ⁺¹ − Tⁿ)/Δt + (K + H) T_θ − F_θ ]_b
@@ -165,6 +165,27 @@ Because the rows of K sum to zero, Eⁿ⁺¹ − Eⁿ = Δt (source + q_0 + q_L)
 **algebraic consistency check**; with a prescribed temperature its end flux is defined by that very equation. It says
 nothing about the discretisation error. The direct flux k ∂T_h/∂n converges like O(h^p); in the tests the consistent
 flux is more accurate.
+
+**Convective end: two forms of the same flux.** A convective end is a free node, so its discrete equation holds:
+
+    h (T∞ − T_b) = [ M (Tⁿ⁺¹ − Tⁿ)/Δt + K T_θ ]_b − F_Q,b          (F_Q: source load only)
+
+The two sides are identical in exact arithmetic. In floating point they fail in different places. The left side
+subtracts two nearly equal numbers and multiplies by h: for large h the stored temperature does not carry T∞ − T_b any
+more (before this was changed, h = 10¹⁸ could report −1024 where the flux is 3, while the temperatures were right).
+The right side does not contain h, but it cancels when k or M/Δt is large and h is moderate. For each step and end, the
+browser core and the solution sheet (separate implementations) use the side whose summed term magnitudes are smaller,
+which is a first-order estimate of its rounding error, not a proven bound. There is no tuned threshold. The source load
+is kept separately; recovering it as F − h T∞ would cancel again. Temperatures are not affected. When the right side is
+used, the energy balance is an identity at that node, as at a prescribed temperature, and no longer checks it
+independently.
+
+*Verified* (`tests_transient_physics.js`, `tests_transient_sheet.py`): against an 80-digit solution of the same discrete
+system (P2, four elements, θ = 1 and ½, h = 10⁻³ to 10²²) the end heat totals of both implementations agree to a
+relative 1e-9 or better; for h = 10¹⁴ to 10³⁰ every step agrees with the consistent flux of the Dirichlet problem
+T = T∞ (cases with P1–P4 without a source, and one with P2 and a source); steady closed forms up to h = 10³⁰. With a very conductive layer and
+moderate h the reported flux stays equal to h (T∞ − T_b) of the computed temperature (its accuracy is then that of the
+temperature, see *Known limitations*).
 
 If θ < 1 and the stiffest mode has a negative amplification factor (Δt·λ_max (1−θ) > 1), the page says so: values and
 especially fluxes of single time levels can then oscillate although the scheme is stable, notably for θ = ½ with
@@ -366,6 +387,51 @@ information, interpretation, limits.
 Not supported: temperature- or time-dependent properties, time-dependent h, radiation, phase change, point sources,
 interfaces inside elements, contact resistance, advection, mass lumping, variable time steps, P5 or higher, 2D/3D.
 Invalid input raises an error; nothing is silently adjusted.
+
+## Known limitations
+
+Each entry separates what the software does from what was measured in particular test problems. The measured numbers
+belong to those problems; they are not bounds. None of these raises an error, and unless stated otherwise the page
+gives no warning.
+
+**Rapidly varying data in time.** The θ-method reads Q(x, t), g(t), q(t) and T∞(t) only at the time levels. A feature
+shorter than Δt, or an oscillation with a period near Δt, can be missed or aliased, and the energy balance still closes
+because it uses the same samples. *Observed* with a source in an insulated rod (L = 1, k = ρc_p = 1, θ = ½, t = 1,
+Δt = 0.01): Q = 1 − cos(2πt/0.01) supplied 0 instead of 1; the pulse exp(−((t − 0.505)/0.003)²) supplied 23 % of its
+heat. In both runs the error analysis, which refines Δt, reported a large time error. Time-dependent boundary data are
+sampled in the same way; this was not measured separately. *What to do:* choose Δt well below the shortest time scale
+of the data and compare with a smaller Δt.
+
+**Crank–Nicolson with incompatible data.** If T₀ differs from a prescribed end temperature, the initial state keeps
+T₀ at that node and the prescribed value acts from the first step. *Observed* for T₀ = 1 with both ends 0 (k = ρc_p = 1,
+L = 1, 32 cubic elements, t = 0.1, against the Fourier series): for halved Δt the maximum error decreased with order
+1.00 for θ = ½, as for θ = 1; with the compatible T₀ = sin πx it was 2.00. The page warns that the data disagree and
+claims no theoretical order, but the warning does not say that the order drops.
+
+**Very narrow sources.** The quadrature warning compares two Gauss rules. A source that falls between the points of both
+is invisible to the check. *Observed* (8 quadratic elements on L = 1, a Gaussian exp(−((x − 0.43)/w)²), insulated ends):
+for w = 10⁻⁴ the heat was lost completely and the warning appeared; for w = 10⁻⁵ and 10⁻⁷ it was lost **without** a
+warning. Point sources are not supported.
+
+**Extreme conductivity ratios.** Double precision limits both fluxes and, in some set-ups, temperatures. *Observed* in a
+steady two-layer rod (k = 1 and R, 16 quadratic elements). With T = 0 and 1 prescribed (exact end flux ≈ 2),
+temperatures stayed accurate, but the consistent flux at the end of the conductive layer was 2.0003 for R = 10¹⁰,
+1.85 for 10¹² and 192 for 10¹⁶. With T = 1 at x = 0 and convection (h = 5, T∞ = 4) on the conductive side (8 elements),
+the **temperature** itself lost accuracy: end errors of about 1e-10 (R = 10⁴), 1e-9 (10⁶), 1e-6 (10⁸) and 1e-2 (10¹²),
+and the Robin flux error is h times that. *Verified* by tests, at R = 10⁴ and 10⁶: both prescribed-end fluxes, and the Robin
+flux against the closed form. A large balance residual in the heat balance stage can indicate this loss; there
+is no specific warning.
+
+**Very large time steps with no temperature anchor (Neumann–Neumann).** With flux or insulated conditions at both ends,
+only the M term fixes the temperature level; when Δt K dominates it, the level loses digits. *Observed* for one backward
+Euler step (L = 1, k = ρc_p = 1, balanced end fluxes ±1): maximum temperature error about 3e-7 (Δt = 10⁶), 9e-5 (10⁸),
+8e-3 (10¹⁰), 0.8 (10¹²) and 35 (10¹³), without a warning; Δt = 10¹⁵ was rejected as numerically singular. These steps
+are many orders of magnitude longer than the diffusion time of the problem (about 1).
+
+**Browsers.** The page was checked by hand in one desktop browser engine, including emulated 320 and 375 px widths. It
+has **not** been validated in Safari or in browsers on real mobile devices, and there is no automated real-browser test.
+
+**Inputs are not saved.** Reloading the page clears the problem and the results; only the colour theme is remembered.
 
 ## Verification
 

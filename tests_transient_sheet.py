@@ -15,6 +15,8 @@ import subprocess
 import sys
 import threading
 import urllib.request
+
+import mpmath
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -173,6 +175,78 @@ if latex:
         check(f'.tex derlenir: {name}', pdf is not None and pdf[:4] == b'%PDF')
 else:
     print('(pdflatex yok: LaTeX derleme kontrolleri ATLANDI)')
+
+# ---------- 5b. çok büyük h'de uç akıları: 80 basamaklı bağımsız ayrık referans ----------
+# Eleman matrisleri ELLE yazılır (P2, sabit katsayı), sistem mpmath ile 80 basamakta çözülür. Bu duyarlıkta
+# h (T∞ − T_b) güvenle hesaplanır; kâğıdın ve tarayıcının çift duyarlıklı akıları buna karşı sınanır.
+def reference_fluxes(h, theta, n=4, steps=10, dt='0.02', k=2, c=3):
+    with mpmath.workdps(80):
+        h, theta, dt = mpmath.mpf(h), mpmath.mpf(theta), mpmath.mpf(dt)
+        length, count = mpmath.mpf(1) / n, 2 * n + 1
+        M, K = mpmath.zeros(count), mpmath.zeros(count)
+        Me = [[4, 2, -1], [2, 16, 2], [-1, 2, 4]]
+        Ke = [[7, -8, 1], [-8, 16, -8], [1, -8, 7]]
+        for e in range(n):
+            for i in range(3):
+                for j in range(3):
+                    M[2 * e + i, 2 * e + j] += c * length / 30 * Me[i][j]
+                    K[2 * e + i, 2 * e + j] += k / (3 * length) * Ke[i][j]
+        A = K.copy()
+        A[count - 1, count - 1] += h
+        ambient = lambda t: 4 + t
+        T = mpmath.matrix([1 + 3 * mpmath.mpf(i) / (count - 1) for i in range(count)])
+        free = range(1, count)
+        lhs = M + theta * dt * A
+        totals = {'left': mpmath.mpf(0), 'right': mpmath.mpf(0)}
+        for step in range(1, steps + 1):
+            full = (M - (1 - theta) * dt * A) * T
+            full[count - 1] += dt * h * (theta * ambient(step * dt) + (1 - theta) * ambient((step - 1) * dt))
+            reduced = mpmath.matrix([full[i] - lhs[i, 0] * 1 for i in free])
+            solved = mpmath.lu_solve(mpmath.matrix([[lhs[i, j] for j in free] for i in free]), reduced)
+            new = mpmath.matrix([1] + [solved[i] for i in range(count - 1)])
+            mixed = theta * new + (1 - theta) * T
+            totals['right'] += dt * h * (theta * ambient(step * dt) + (1 - theta) * ambient((step - 1) * dt) - mixed[count - 1])
+            totals['left'] += dt * sum(M[0, j] * (new[j] - T[j]) / dt + K[0, j] * mixed[j] for j in range(count))
+            T = new
+        return {key: float(v) for key, v in totals.items()}
+
+
+def flux_form(h, theta):
+    return form(interfaces='', k='2', rho='3', cp='1', source='', n='4', p='2', theta=theta, dt='0.02', tEnd='0.2', T0='1 + 3x',
+                left={'type': 'dirichlet', 'value': '1'}, right={'type': 'convection', 'value': '4 + t', 'h': h})
+
+
+flux_cases = [(h, theta) for theta in ('1', '0.5') for h in ('0.001', '1', '10000', '1e8', '1e12', '1e16', '1e18', '1e22')]
+flux_sheets = [sheet(flux_form(h, theta)) for h, theta in flux_cases]
+flux_browser = browser_check([{'form': flux_form(h, theta), 'sheet': result} for (h, theta), result in zip(flux_cases, flux_sheets)])
+for (h, theta), result, mine in zip(flux_cases, flux_sheets, flux_browser):
+    reference = reference_fluxes(h, theta)
+    gap = lambda got: max(abs(got[key] - reference[key]) / abs(reference[key]) for key in ('left', 'right'))
+    check(f'uç ısı toplamları ↔ 80 basamaklı referans, h = {h}, θ = {theta}: tarayıcı ve kâğıt',
+          gap(mine['totals']) < 1e-9 and gap(result['totals']) < 1e-9,
+          f"tarayıcı {gap(mine['totals']):.1e}, kâğıt {gap(result['totals']):.1e} (sağ: referans {reference['right']:.9g}, kâğıt {result['totals']['right']:.9g})")
+huge = sheet(flux_form('1e18', '1'))
+flat_huge = re.sub(r'\} \\\\ &\\text\{', ' ', huge['text'])
+written = re.search(r'the end x = L added ([0-9.]+)', flat_huge)
+target = reference_fluxes('1e18', '1')['right']
+check('h = 1e18: kâğıdın yorum satırı sağ uçtan giren ısıyı doğru yazar', bool(written) and abs(float(written.group(1).rstrip('.')) - target) < 1e-5 * target,
+      f"yazılan {written.group(1).rstrip('.') if written else '(yok)'}, referans {target:.6g}")
+
+# Kâğıtta aynı iki tehlike. (1) Kaynakla birlikte çok büyük h: referans, g = T∞ olan Dirichlet koşusunun uyumlu akısı.
+with_source = {**flux_form('1e18', '1'), 'source': '40 + 25 x t'}
+limit = sheet({**with_source, 'right': {'type': 'dirichlet', 'value': '4 + t'}, 'T0': '1 + 3x'})
+for h in ('1e18', '1e30'):
+    got = sheet({**with_source, 'right': {'type': 'convection', 'value': '4 + t', 'h': h}})['totals']['right']
+    check(f'kâğıt, h = {h} ve sıfır olmayan kaynak: Robin ısısı Dirichlet sınırıyla uyuşur', abs(got - limit['totals']['right']) < 1e-8 * abs(limit['totals']['right']),
+          f"{got:.10g} ↔ {limit['totals']['right']:.10g}")
+# (2) Aşırı iletken katmanda ORTA h: kayıtlı akı hesaplanan sıcaklıktan h (T∞ − T_b) olarak kalmalı (tek geri Euler adımı).
+for ratio in ('10^12', '10^16'):
+    stiff = form(interfaces='0.5', k=f'1; {ratio}', rho='1', cp='1', source='', n='8', p='2', theta='1', dt='1000', tEnd='1000', T0='1',
+                 left={'type': 'dirichlet', 'value': '1'}, right={'type': 'convection', 'value': '4', 'h': '5'})
+    result = sheet(stiff)
+    expected = 1000 * 5 * (4 - result['nodal'][-1])
+    check(f'kâğıt, k oranı {ratio}, h = 5: kayıtlı ısı = hesaplanan sıcaklıktan Δt h (T∞ − T_b)', abs(result['totals']['right'] - expected) < 1e-11 * abs(expected),
+          f"{result['totals']['right']:.12g} ↔ {expected:.12g}")
 
 # ---------- 6. sunucu ----------
 httpd = ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)

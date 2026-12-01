@@ -376,7 +376,7 @@ function drawHeat(d) {
   const ends = lib.data.endFluxes(d, state.k);
   const endTable = ends ? `<div class="table-wrap"><table class="plain"><caption class="hint">Heat entering at the ends during the step that ends at level ${state.k} (θ-weighted)</caption><tr><th>end</th><th>condition</th><th>used in the balance</th><th>derivative k ∂T_h/∂n</th></tr>${['left', 'right'].map((side) =>
     `<tr><td>${side === 'left' ? 'x = 0' : 'x = L'}</td><td>${bcShort(d, side)}</td><td>${fmt(ends[side].consistent)}</td><td>${fmt(ends[side].direct)}</td></tr>`).join('')}</table></div>
-    <p class="hint">At a prescribed-temperature end the balance uses the consistent flux from the node equation; at other ends it uses the boundary condition itself. The two columns approach each other as the mesh is refined.</p>`
+    <p class="hint">At a prescribed-temperature end the balance uses the consistent flux from the node equation; at other ends it uses the boundary condition (at a convective end with very large h, the same condition evaluated through the node equation, which loses fewer digits). The two columns approach each other as the mesh is refined.</p>`
     : '<p class="hint">Move to a later time level to see the end fluxes of a step.</p>';
   const steady = lib.data.steady(d);
   let steadyText;

@@ -380,7 +380,8 @@ function transientHeat(core) {
      T⁰ = T₀ kalır, t > 0'da g uygulanır ve uyarı verilir. keepSystems: kitap biçiminde saklanacak ilk adım sayısı.
 
      ENERJİ KAYITLARI (balance): energy[n] = 1ᵀMTⁿ = ∫ ρc_p T_h dx (yayınım biçiminde ∫ T_h dx). Her adımda θ ağırlıklı
-     ısı gücü: source = ∫Q, left/right = o uçtan GİREN akı. Taşınımda q = h(T∞ − T_h); akı ucunda verilen q; Dirichlet
+     ısı gücü: source = ∫Q, left/right = o uçtan GİREN akı. Taşınımda q = h(T∞ − T_h) (büyük h'de aynı düğümün
+     denkleminden, aşağıdaki gerekçeyle; o durumda denge o düğümü bağımsız olarak sınamaz); akı ucunda verilen q; Dirichlet
      ucunda TUTARLI (uyumlu) akı: o düğümün atılan denkleminin kalıntısı
          q_d = [M (Tⁿ⁺¹−Tⁿ)/Δt + (K+H) T_θ − F_θ]_d.
      1ᵀK = 0 olduğundan energy[n+1] − energy[n] = Δt (source + left + right) özdeşliği yuvarlama düzeyinde sağlanmalıdır.
@@ -415,7 +416,7 @@ function transientHeat(core) {
     const forces = (t) => {
       const source = sourceVector(asm, t), F = [...source], ends = {};
       for (const side of SIDES) { ends[side] = boundaryLoad(asm, side, t); F[asm.boundary[side].node] += ends[side]; }
-      return { F, source: source.reduce((acc, v) => acc + v, 0), ends };
+      return { F, sourceAt: source, source: source.reduce((acc, v) => acc + v, 0), ends };
     };
     const times = [0], T = [first], systems = [], balance = { energy: [energyOf(first)], steps: [] };
     let previous = forces(0);
@@ -434,14 +435,31 @@ function transientHeat(core) {
       if (!next.every(Number.isFinite)) throw new Error(`The solution is not finite at t = ${t1}.`);
 
       const mixed = next.map((v, i) => th * v + (1 - th) * T0[i]);
+      /* i. düğümün ayrık denkleminin sol tarafı eksi yükü: [M (Tⁿ⁺¹−Tⁿ)/Δt + operator·T_θ]_i − load. size, toplanan
+         terimlerin mutlak değerleri toplamıdır: sonucun yuvarlama hatası yaklaşık ε × size büyüklüğündedir. */
+      const nodeEquation = (operator, i, load) => {
+        let value = -load, size = Math.abs(load);
+        for (let j = Math.max(0, i - band); j <= Math.min(mesh.count - 1, i + band); j++) {
+          const transport = operator[i][j] * mixed[j];
+          value += M[i][j] * (next[j] - T0[j]) / pb.dt + transport;
+          size += Math.abs(M[i][j]) * (Math.abs(next[j]) + Math.abs(T0[j])) / pb.dt + Math.abs(transport);
+        }
+        return { value, size };
+      };
       const record = { source: th * now.source + (1 - th) * previous.source };
       for (const side of SIDES) {
         const b = asm.boundary[side], i = b.node, given = th * now.ends[side] + (1 - th) * previous.ends[side];
-        if (b.type === 'dirichlet') {
-          let r = -(th * now.F[i] + (1 - th) * previous.F[i]);
-          for (let j = Math.max(0, i - band); j <= Math.min(mesh.count - 1, i + band); j++) r += M[i][j] * (next[j] - T0[j]) / pb.dt + A[i][j] * mixed[j];
-          record[side] = r;
-        } else record[side] = b.type === 'convection' ? given - b.hbar * mixed[i] : given;
+        if (b.type === 'dirichlet') record[side] = nodeEquation(A, i, th * now.F[i] + (1 - th) * previous.F[i]).value;
+        else if (b.type === 'convection') {
+          /* Taşınım ucu serbest düğümdür: denklemi [M ΔT/Δt + (K+H) T_θ]_i = F_kaynak,i + h T∞ sağlanır. H ve h T∞ karşı
+             tarafa alınırsa  h (T∞ − T_i) = [M ΔT/Δt + K T_θ]_i − F_kaynak,i : iki ifade TAM aritmetikte özdeştir.
+             Kayan noktada farklı yerde bozulurlar: soldaki h büyükken (T_i → T∞, iki yakın sayının farkı h ile
+             çarpılır), sağdaki k ya da M/Δt büyük, h küçükken. Her adımda, toplanan terimleri DAHA KÜÇÜK olan (yuvarlama
+             hatasının birinci mertebe tahmini küçük olan) ifade kullanılır; ayarlanacak bir eşik yoktur.
+             Kaynak yükü ayrı tutulur: F_i − h T∞ diye geri çıkarmak aynı götürmeyi geri getirirdi. */
+          const hot = b.hbar * mixed[i], equation = nodeEquation(asm.K, i, th * now.sourceAt[i] + (1 - th) * previous.sourceAt[i]);
+          record[side] = Math.abs(given) + Math.abs(hot) <= equation.size ? given - hot : equation.value;
+        } else record[side] = given;
       }
       const energy = energyOf(next), change = energy - balance.energy[s - 1], input = pb.dt * (record.source + record.left + record.right);
       record.residual = change - input;
