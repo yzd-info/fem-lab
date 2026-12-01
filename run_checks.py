@@ -11,9 +11,11 @@ zaman aşımına uğrarsa ya da çıktısında FAIL satırı varsa başarısızd
 Ek olarak: JavaScript ve Python sözdizimi; CI iş akışındaki test komutlarıyla bu listenin AYNI olması (biri eklenip öteki
 unutulmasın); sayfanın yerel betiklerinin sunucunun beyaz listesinde olması; koşudan sonra çalışma ağacında yeni dosya
 oluşmadığı. Her adımın tam çıktısı geçici bir klasöre yazılır.
-Tarayıcıdaki çizim kodu (transient_ui.js, transient3d.js, fem_sim3d.js) burada ÇALIŞTIRILMAZ; yalnız sözdizimi denetlenir.
+Gerçek tarayıcıda yerleşim ve çizim (SVG, 3B) burada ÇALIŞTIRILMAZ. tests_transient_setup.js, transient_ui.js'i sahte bir
+sayfada yalnız kurulum → çözücü bağlantısı için çalıştırır; transient3d.js ve fem_sim3d.js için yalnız sözdizimi denetlenir.
 """
 import argparse
+import os
 import re
 import shutil
 import subprocess
@@ -38,6 +40,7 @@ STEPS = [
     ('transient', False, 'python tests_transient.py'),
     ('transient', False, 'node tests_transient_physics.js'),
     ('transient', False, 'node tests_transient_ui.js'),
+    ('transient', False, 'node tests_transient_setup.js'),
     ('transient', False, 'python verification/transient_skfem.py'),
     ('transient', False, 'python verification/transient_physics_skfem.py'),
     ('transient', False, 'node tests_transient_error.js'),
@@ -126,7 +129,8 @@ def main():
         argv = [PY if tool == 'python' else NODE, *arguments]
         start = time.time()
         try:
-            run = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True, timeout=options.timeout)
+            # PYTHON: Python'u kendisi çağıran JavaScript testi de aynı yorumlayıcıyı kullansın.
+            run = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True, timeout=options.timeout, env={**os.environ, 'PYTHON': PY})
             output, code = run.stdout + run.stderr, run.returncode
         except subprocess.TimeoutExpired:
             output, code = f'timeout after {options.timeout} s', -1

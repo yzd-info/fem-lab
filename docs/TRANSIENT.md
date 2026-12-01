@@ -8,9 +8,43 @@ of these files.
 ## Interface
 
 Start `python3 server.py` and open <http://localhost:8000/transient.html> (also linked from the main page). The page
-starts empty. Choose the model (materials k, ρ, c_p, or the textbook diffusivity α), enter the domain, material data,
-an optional heat source Q(x, t), T(x, 0), a condition at each end (values may depend on t), the mesh, θ, Δt and the
-final time, then run the simulation.
+starts empty; the whole problem is defined in the left panel.
+
+### Defining a problem
+
+| Control | What it does | Reaches the solver as |
+|---|---|---|
+| model | materials k, ρ, c_p, or the textbook diffusivity α | `layers` or `alpha` |
+| length L | the rod is 0 ≤ x ≤ L | `L` |
+| material layers: **+ Add material layer**, *remove* (up to 8) | one box set per layer; one layer is a single material | `layers[i]` |
+| thickness | for every layer but the last; the last fills the rest of the rod, and each layer's x-range is shown | `layers[i].to` (cumulative) |
+| k(x), ρ(x), c_p(x) | per layer; numbers or expressions of x | `layers[i].k`, `.rho`, `.cp` |
+| α, ρc_p (diffusivity model) | one α or n values; ρc_p appears when Q, a flux or convection is used | `alpha`, `rhoCp` |
+| Q(x, t) | heat source in the whole rod; empty: none | `source` |
+| own Q (in a layer box, with two or more layers) | **replaces** Q(x, t) inside that layer | `source` |
+| elements n (number box or slider) | 1–64 equal elements | `n` |
+| degree p | P1–P4 | `p` |
+| T(x, 0) | initial temperature, number or expression of x | `T0` |
+| x = 0 and x = L: type | chosen independently: prescribed temperature, heat flux in, convection, insulated | `left.type`, `right.type` |
+| T(t), q(t) in, T∞(t) | value for that type; may depend on t | `left.value`, `right.value` |
+| h | convection coefficient, a constant ≥ 0 | `left.h`, `right.h` |
+| scheme, θ | backward Euler, Crank–Nicolson, forward Euler, or any θ in [0, 1] | `theta` |
+| time step Δt, duration | the duration must be a multiple of Δt (at most 20 000 steps) | `dt`, `tEnd` |
+| exact solution (optional) | used only by the error analysis and the solution sheet, after checks | not part of the solved problem |
+
+**Your problem** (above *Run*, pinned there on wide screens) updates while you type. It draws the rod with its layers,
+element ends and end conditions, and either states what is still missing, naming and outlining the box, or says the
+problem is ready, with the number of nodes, unknowns, h, the number of time steps and, for θ < ½, the stability limit.
+A layer boundary inside an element is drawn dashed; once the rest of the problem is complete, buttons offer element
+counts that fit. It also warns about a step above the stability limit and about initial data that disagree with a
+prescribed temperature. It uses the solver's own checks; time-dependent values are sampled only at t = 0, half and the
+end of the duration, so a singularity in between appears only when the run is made.
+
+**Path of the values:** boxes → `readForm()` (`transient_ui.js`) → `canonicalForm()` and `buildProblem()`
+(`transient_data.js`; layer rows become interface positions and one expression per layer) → `solver.solve(pb)`. The
+form of the run, not the current boxes, is sent to `/api/sheet`, where `transient_sheet.define_problem` reads it again
+independently. After any change the results are marked as belonging to the previous problem and the sheet button is
+disabled until the next run. Inputs are not saved when the page is reloaded.
 
 | Stage | Shows |
 |---|---|
@@ -101,8 +135,8 @@ zero, steady states differ by a constant and the stored energy of the computed s
 
 ### Material layers and interfaces
 
-Layers are given by interface positions and one expression per layer for k, ρ, c_p (and optionally Q), separated by
-`;`. **An interface must be an element end**; otherwise the input is rejected and the compatible element counts are
+Each layer has a thickness (the last one takes the rest of the rod), k, ρ, c_p and optionally its own Q. Internally the
+layers become interface positions and one expression per layer. **An interface must be an element end**; otherwise the input is rejected and the compatible element counts are
 listed. Each element therefore integrates one material; the element's layer is chosen by its midpoint. T is continuous
 by the shared node and flux continuity is the natural condition of the weak form; the flux of the finite element
 solution jumps at element ends and becomes continuous with refinement (exactly continuous in special cases such as
@@ -351,6 +385,7 @@ python3 run_checks.py --transient
 | `python3 tests_transient.py` | core against a second discretisation in exact rational arithmetic (diffusivity form, no source) |
 | `node tests_transient_physics.js` | materials, interfaces, source, flux, Robin, P4, the nine boundary pairs, energy balance, fluxes, error module on the new physics |
 | `node tests_transient_ui.js` | data drawn on the page against the solver output |
+| `node tests_transient_setup.js` | the setup workflow: the page's own script on a minimal fake page; every form control reaches the solver, the 16 end-condition pairs, the layer editor, the pre-run check, the sheet request |
 | `python3 verification/transient_skfem.py` | diffusivity form against scikit-fem and SciPy |
 | `python3 verification/transient_physics_skfem.py` | materials form against scikit-fem and SciPy |
 | `node tests_transient_error.js` | norms, exact-solution checks, convergence orders |
@@ -361,8 +396,11 @@ The two scikit-fem scripts need `python3 -m pip install -r verification/requirem
 with NumPy and SciPy); they fail, they do not skip, without it. The application does not need them. Each command is a
 step of the CI workflow; `run_checks.py` checks that its list and the workflow agree.
 
-The drawing code (`transient_ui.js`, `transient3d.js`) has no automated browser test; `run_checks.py` checks its syntax
-only.
+There is no automated test in a real browser. `tests_transient_setup.js` runs `transient_ui.js` on a fake page, so it
+covers the wiring from the controls to the solver but not layout, SVG or 3D drawing; `transient3d.js` is only checked
+for syntax. The fake page fails the test if a form control is added without a check for it. In one-off runs on copies,
+twelve deliberate disconnections or faults (for example an ignored box, swapped ends, a dropped layer source, an
+unused extra box) each made it fail.
 
 ### Kinds of evidence
 
@@ -429,6 +467,6 @@ in browsers other than the one used for manual checks.
 | `verification/transient_ref.py` | independent reference |
 | `verification/transient_skfem.py`, `verification/transient_physics_skfem.py` | verification against scikit-fem and SciPy |
 | `transient_sheet.py`, `tests_transient_sheet.py` | solution sheet and its tests |
-| `tests_transient.js`, `tests_transient.py`, `tests_transient_ui.js`, `tests_transient_physics.js` | tests, run in CI |
+| `tests_transient.js`, `tests_transient.py`, `tests_transient_ui.js`, `tests_transient_physics.js`, `tests_transient_setup.js` | tests, run in CI |
 | `run_checks.py` | runs all local checks |
 | `docs/TRANSIENT.md` | this page |

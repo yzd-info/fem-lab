@@ -5,7 +5,7 @@
    KURAL: burada yeni bir sayısal yöntem yoktur. Zaman düzeyleri yalnız çözücünün T dizileridir (zamanda ara değer
    üretilmez); uzaydaki ara noktalar yalnız FEM'in kendi tabanıyla (T_h = Σ N_j T_j) hesaplanır. Çözüm dizileri
    dondurulur: çizim kodu sayıları değiştiremez.
-   BÖLÜM HARİTASI: 1. girdi · 2. benzetim · 3. uzay eğrileri · 4. zaman · 5. uzay-zaman yüzeyi · 6. sistemler · 7. ısı
+   BÖLÜM HARİTASI: 1. girdi (1b. katman satırları ve çalıştırmadan önce denetim: bölüm 10) · 2. benzetim · 3. uzay eğrileri · 4. zaman · 5. uzay-zaman yüzeyi · 6. sistemler · 7. ısı
    dengesi ve akı · 8. keşif karşılaştırmaları · 9. çözüm kâğıdı çapraz kontrolü
    ===================================================================== */
 (function (root) {
@@ -119,10 +119,67 @@ function transientData(core, solver, basis) {
     return { bc, tex: value.tex };
   }
 
+  /* Katman düzenleyicisi → çözücünün ve çözüm kâğıdının okuduğu TEK girdi biçimi (interfaces, k, rho, cp, source).
+     Neden dönüşüm: ekranda kullanıcı katman başına kalınlık ve özellik girer; motora ve sunucuya ikinci bir yol açılmaz.
+     Kurallar: son katmanın kalınlığı L − (öncekilerin toplamı)'dır (toplam hiçbir zaman L ile çelişemez); katmanın kendi
+     Q'su varsa o katmanda genel Q'nun YERİNE geçer, yoksa genel Q (o da boşsa 0) kullanılır. Bir hücreye ';' yazılamaz.
+     Arayüz konumları 12 anlamlı basamağa yuvarlanır (0.1 + 0.2 → 0.3); bu, arayüzlerin eleman ucu denetimindeki
+     1e-9 toleransının çok altındadır. */
+  function canonicalForm(form) {
+    if (!(form.model === 'material' && Array.isArray(form.layers))) return form;
+    const rows = form.layers, many = rows.length > 1;
+    if (!rows.length) throw new Error('Material: add at least one layer.');
+    const L = number(form.L, 'Length L');
+    if (!(L > 0)) throw new Error('L must be a positive number.');
+    const name = (i) => (many ? `Layer ${i + 1} ` : '');
+    const cell = (value, i, label) => {
+      const text = String(value ?? '').trim();
+      if (text.includes(';')) throw new Error(`${name(i)}${label}: write one expression per box (no ";"); add a layer for another material.`);
+      return text;
+    };
+    const positions = [];
+    let end = 0;
+    rows.slice(0, -1).forEach((row, i) => {
+      const thickness = number(row.thickness, `Layer ${i + 1} thickness`);
+      if (!(thickness > 0)) throw new Error(`Layer ${i + 1} thickness: must be positive.`);
+      end += thickness;
+      if (!(end < L * (1 - 1e-9))) throw new Error(`Layer ${i + 1} thickness: layers 1–${i + 1} are already as long as the rod (L = ${L}), leaving nothing for the following layer.`);
+      positions.push(Number(end.toPrecision(12)));
+    });
+    const fields = Object.fromEntries([['k', 'k(x)'], ['rho', 'ρ(x)'], ['cp', 'c_p(x)']].map(([key, label]) => [key, rows.map((row, i) => {
+      const text = cell(row[key], i, label);
+      expression(text, 'x', `${name(i)}${label}`);                       // hata katman numarasıyla bildirilsin
+      return text;
+    }).join('; ')]));
+    const common = String(form.source ?? '').trim();
+    if (common.includes(';')) throw new Error('Heat source Q: write one expression here; give a layer its own Q in the layer box.');
+    const own = rows.map((row, i) => (many ? cell(row.source, i, 'heat source') : ''));
+    let source = common;
+    if (own.some((text) => text !== '')) {
+      const parts = own.map((text) => text || common || '0');
+      parts.forEach((text, i) => spaceTime(text, `Layer ${i + 1} heat source Q(x,t)`));
+      source = parts.join('; ');
+    }
+    const { layers, ...rest } = form;
+    return { ...rest, interfaces: positions.join(', '), ...fields, source };
+  }
+  /* Katmanların çizim için aralıkları; yarım doldurulmuş formda bilinmeyen sınır null kalır (tahmin edilmez). */
+  function layerRanges(rows, L) {
+    let from = 0;
+    return rows.map((row, i) => {
+      const thickness = Number(String(row.thickness ?? '').trim() || NaN);
+      const to = i === rows.length - 1 ? (L > 0 ? L : null) : (from !== null && thickness > 0 ? Number((from + thickness).toPrecision(12)) : null);
+      const range = { from, to: to !== null && from !== null && to > from && (!(L > 0) || to <= L * (1 + 1e-9)) ? to : null };
+      from = range.to;
+      return range;
+    });
+  }
+
   /* model 'material': k, ρ, c_p (katmanlı olabilir) · 'diffusivity' (varsayılan): kitabın α biçimi. Fiziksel yüzey ve
      hacim verisi (Q, q, h) iki biçimde de aynı birimlerde girilir; α biçimi ρc_p'ye böler, bu yüzden o veriler varsa
      ρc_p istenir. */
-  function buildProblem(form) {
+  function buildProblem(input) {
+    const form = canonicalForm(input);
     const n = number(form.n, 'Elements n'), p = number(form.p, 'Degree p');
     if (!(Number.isInteger(n) && n >= 1 && n <= 64)) throw new Error('Elements n: an integer in 1–64.');
     const L = number(form.L, 'Length L');
@@ -401,7 +458,37 @@ function transientData(core, solver, basis) {
     return items;
   }
 
-  return { sheetCheck, buildProblem, simulate, heatSeries, endFluxes, fluxProfile, steady, stiffOscillation, comparisons, explore, curve, valueAt, partsRange, nodalPoints, buildUp, globalShape, inputInitial, nodeHistory, nodalExtrema,
+  /* ---------- 10. ÇALIŞTIRMADAN ÖNCE DENETİM ----------
+     Neden: kullanıcı hatayı "Run"a bastıktan sonra değil, yazarken ve neyin eksik olduğuyla görsün. Aynı kurallar
+     kullanılır (buildProblem + çözücünün checkProblem ve assemble işlevleri); ayrı bir doğrulama mantığı yoktur. Sınır
+     verisi ve kaynak yalnız ÖRNEK zamanlarda (0, t_end/2, t_end) denenir: aradaki bir tekillik ancak koşuda görülür. */
+  function preview(form) {
+    const out = { ok: false, message: '', compatible: null, warnings: [] };
+    let spec;
+    try { spec = buildProblem(form); } catch (e) { return { ...out, message: e.message }; }
+    const pb = spec.pb;
+    try {
+      const steps = solver.checkProblem(pb), asm = solver.assemble(pb), times = [0, pb.tEnd / 2, pb.tEnd];
+      const first = asm.mesh.x.map((x) => pb.T0(x));
+      if (!first.every(Number.isFinite)) throw new Error('Initial condition T₀(x): not finite at some node of the mesh.');
+      for (const t of times) {
+        solver.loadVector(asm, t);
+        for (const d of asm.dirichlet) if (!Number.isFinite(d.value(t))) throw new Error(`A prescribed temperature is not finite at t = ${t}.`);
+      }
+      for (const d of asm.dirichlet) {
+        const g = d.value(0);
+        if (Math.abs(first[d.node] - g) > 1e-9 * Math.max(1, Math.abs(g))) out.warnings.push(`T₀ and the prescribed temperature differ at x = ${asm.mesh.x[d.node]} (${first[d.node]} and ${g}).`);
+      }
+      const stability = solver.stability(asm, pb.theta);
+      if (pb.dt > stability.dtCritical) out.warnings.push(`Δt is above the stability limit Δt_cr = ${Number(stability.dtCritical.toPrecision(4))} for θ = ${pb.theta}: the solution would grow without bound.`);
+      return { ...out, ok: true, steps, nodes: asm.mesh.count, unknowns: asm.free.length, h: asm.mesh.h, dtCritical: stability.dtCritical, model: spec.model };
+    } catch (e) {
+      const counts = pb.layers && pb.L > 0 && !solver.interfacesFit(pb.layers, pb.L, pb.n) ? solver.compatibleElementCounts(pb.layers, pb.L) : null;
+      return { ...out, message: e.message, compatible: counts };
+    }
+  }
+
+  return { canonicalForm, layerRanges, preview, sheetCheck, buildProblem, simulate, heatSeries, endFluxes, fluxProfile, steady, stiffOscillation, comparisons, explore, curve, valueAt, partsRange, nodalPoints, buildUp, globalShape, inputInitial, nodeHistory, nodalExtrema,
     playbackStride, nextFrame, surface, surfaceGeometry, stepSystemAt, matrixWindow };
 }
 

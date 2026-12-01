@@ -58,7 +58,7 @@ fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: colu
 legend, .label { font: 11px var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); padding: 0; margin-bottom: 6px; }
 /* Denklem büyük harfe çevrilen etiket stiline konmaz: α → A, ∂t → ∂T olurdu. */
 .equation { font: 14px var(--font-mono); color: var(--ink); }
-.row { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 8px; align-items: center; }
+.row { display: grid; grid-template-columns: 82px minmax(0, 1fr); gap: 8px; align-items: center; }
 .row label { font: 13px var(--font-mono); color: var(--ink-2); }
 input[type="text"], select { width: 100%; padding: 7px 9px; border: 1px solid var(--axis); border-radius: 6px; background: var(--page); color: var(--ink); font: 13.5px var(--font-mono); }
 input[type="range"] { width: 100%; accent-color: var(--ui-accent); }
@@ -113,6 +113,29 @@ main { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .probe { font: 12.5px var(--font-mono); color: var(--ink-2); min-height: 20px; }
 .legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12.5px; color: var(--muted); margin-top: 4px; }
 .legend i { display: inline-block; width: 20px; height: 0; border-top: 3px solid; vertical-align: middle; margin-right: 6px; }
+.controls input[type="number"] { width: 100%; padding: 7px 9px; border: 1px solid var(--axis); border-radius: 6px; background: var(--page); color: var(--ink); font: 13.5px var(--font-mono); }
+#layers { display: flex; flex-direction: column; gap: 8px; }
+.layer { border: 1px solid var(--border); border-left: 3px solid var(--c-mesh); border-radius: 6px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.layer-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; font: 12px var(--font-mono); color: var(--ink-2); }
+.layer-head .ghost { padding: 1px 8px; font-size: 12px; }
+.layer output { font: 13.5px var(--font-mono); color: var(--muted); }
+.units summary { font-size: 12.5px; color: var(--muted); cursor: pointer; }
+.run-bar { display: flex; flex-direction: column; gap: 10px; background: var(--surface); }
+/* Uzun formda "eksik ne" bilgisi ve Run düğmesi, yazılan kutu neredeyse orada görünür kalsın. Yalnız geniş ve yüksek
+   ekranda: dar ya da basık ekranda yapışık kutu formu örterdi. */
+@media (min-width: 861px) and (min-height: 700px) {
+  .run-bar { position: sticky; bottom: 0; padding: 10px 0 12px; margin-bottom: -12px; border-top: 1px solid var(--border); z-index: 2; }
+  .run-bar #setup-status { max-height: 7.5em; overflow-y: auto; }
+}
+.setup-check { border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+#rod svg { display: block; width: 100%; }
+#rod text { fill: var(--ink-2); font: 10.5px var(--font-mono); }
+#setup-status { margin: 6px 0 0; font-size: 12.5px; color: var(--ink-2); overflow-wrap: anywhere; }
+#setup-status.ready { border-left: 3px solid var(--c-basis); padding-left: 8px; }
+#setup-status.blocked { border-left: 3px solid var(--c-err); padding-left: 8px; }
+#setup-fix { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12.5px; margin-top: 6px; }
+#setup-fix:empty { display: none; }
+[aria-invalid="true"] { border-color: var(--c-fem) !important; }
 .toolbar input[type="number"] { width: 7ch; padding: 3px 6px; border: 1px solid var(--axis); border-radius: 6px; background: var(--page); color: var(--ink); font: 12px var(--font-mono); }
 #sheet-check ul { margin: 6px 0 0; padding-left: 18px; font-size: 13px; }
 #sheet-check li.bad { color: var(--c-fem); }
@@ -175,57 +198,78 @@ table.plain td:first-child { text-align: left; color: var(--ink-2); }
 <div class="layout">
   <form class="panel controls" id="form" autocomplete="off" novalidate>
     <fieldset>
-      <legend>Equation</legend>
+      <legend>Equation and domain</legend>
       <div class="row"><label for="f-model">model</label><select id="f-model"><option value="material">materials k, ρ, c_p</option><option value="diffusivity">diffusivity α (textbook)</option></select></div>
       <div class="equation" id="equation"></div>
-      <div class="row"><label for="f-L">x ∈ [0, L]</label><input type="text" id="f-L" placeholder="L"></div>
-      <div class="row" data-model="material"><label for="f-interfaces">interfaces</label><input type="text" id="f-interfaces" placeholder="empty: one material"></div>
-      <div class="row" data-model="material"><label for="f-k">k(x)</label><input type="text" id="f-k" placeholder="conductivity"></div>
-      <div class="row" data-model="material"><label for="f-rho">ρ(x)</label><input type="text" id="f-rho" placeholder="density"></div>
-      <div class="row" data-model="material"><label for="f-cp">c_p(x)</label><input type="text" id="f-cp" placeholder="specific heat"></div>
-      <p class="hint" data-model="material">Layers: list interface positions (e.g. 0.3, 0.7) and separate the layer values with “;”. Interfaces must fall on element ends.</p>
-      <div class="row" data-model="diffusivity"><label for="f-alpha">α</label><input type="text" id="f-alpha" placeholder="value, or one per element"></div>
-      <div class="row"><label for="f-source">Q(x, t)</label><input type="text" id="f-source" placeholder="heat source; empty: none"></div>
+      <div class="row"><label for="f-L">length L</label><input type="text" id="f-L" placeholder="rod: 0 ≤ x ≤ L"></div>
+      <details class="units"><summary>Units</summary><p class="hint">Use one consistent unit system. In SI: x and L in m, t in s, T in °C or K, k in W/(m·K), ρ in kg/m³, c_p in J/(kg·K), α in m²/s, Q in W/m³, q in W/m², h in W/(m²·K).</p></details>
+    </fieldset>
+    <fieldset data-model="material">
+      <legend>Material</legend>
+      <div id="layers"></div>
+      <button type="button" class="ghost" id="add-layer">+ Add material layer</button>
+      <p class="hint">One layer is a single material. With more layers give each thickness; the last layer fills the rest of the rod. k, ρ, c_p may depend on x. A layer boundary must fall on an element end.</p>
+    </fieldset>
+    <fieldset data-model="diffusivity">
+      <legend>Material</legend>
+      <div class="row"><label for="f-alpha">α</label><input type="text" id="f-alpha" placeholder="value, or one per element"></div>
+      <p class="hint">One thermal diffusivity, or exactly n values separated by commas (one per element).</p>
+    </fieldset>
+    <fieldset>
+      <legend>Heat source</legend>
+      <div class="row"><label for="f-source">Q(x, t)</label><input type="text" id="f-source" placeholder="empty: no source"></div>
+      <p class="hint">Heat generated per unit volume and time inside the rod; negative removes heat.</p>
     </fieldset>
     <fieldset>
       <legend>Mesh</legend>
-      <div class="row"><label for="f-n">n = <span id="n-out"></span></label><input type="range" id="f-n" min="1" max="64" step="1" value="4"></div>
-      <div class="row"><label for="f-p">Degree p</label><select id="f-p"><option value="1">1 · linear</option><option value="2">2 · quadratic</option><option value="3">3 · cubic</option><option value="4">4 · quartic</option></select></div>
+      <div class="row"><label for="f-n-number">elements n</label><input type="number" id="f-n-number" min="1" max="64" step="1" value="4"></div>
+      <input type="range" id="f-n" min="1" max="64" step="1" value="4" aria-label="Number of elements (slider)">
+      <div class="row"><label for="f-p">degree p</label><select id="f-p"><option value="1">1 · linear (P1)</option><option value="2">2 · quadratic (P2)</option><option value="3">3 · cubic (P3)</option><option value="4">4 · quartic (P4)</option></select></div>
     </fieldset>
     <fieldset>
       <legend>Initial condition</legend>
-      <div class="row"><label for="f-T0">T(x, 0)</label><input type="text" id="f-T0" placeholder="function of x"></div>
+      <div class="row"><label for="f-T0">T(x, 0)</label><input type="text" id="f-T0" placeholder="number or function of x"></div>
     </fieldset>
     <fieldset>
       <legend>Boundary conditions</legend>
-      <div class="row"><label for="f-left-type">x = 0</label><select id="f-left-type"><option value="">choose…</option><option value="dirichlet">T prescribed</option><option value="flux">heat flux in</option><option value="convection">convection (Robin)</option><option value="insulated">insulated</option></select></div>
-      <div class="row" id="left-h-row"><label for="f-left-h">h</label><input type="text" id="f-left-h" placeholder="convection coefficient"></div>
+      <div class="row"><label for="f-left-type">x = 0</label><select id="f-left-type"><option value="">choose…</option><option value="dirichlet">T prescribed (Dirichlet)</option><option value="flux">heat flux in (Neumann)</option><option value="convection">convection (Robin)</option><option value="insulated">insulated</option></select></div>
+      <div class="row" id="left-h-row"><label for="f-left-h">h</label><input type="text" id="f-left-h" placeholder="constant, h ≥ 0"></div>
       <div class="row" id="left-value-row"><label for="f-left-value" id="left-value-label">T(t)</label><input type="text" id="f-left-value" placeholder="number or function of t"></div>
-      <div class="row"><label for="f-right-type">x = L</label><select id="f-right-type"><option value="">choose…</option><option value="dirichlet">T prescribed</option><option value="flux">heat flux in</option><option value="convection">convection (Robin)</option><option value="insulated">insulated</option></select></div>
-      <div class="row" id="right-h-row"><label for="f-right-h">h</label><input type="text" id="f-right-h" placeholder="convection coefficient"></div>
+      <p class="hint" id="left-help"></p>
+      <div class="row"><label for="f-right-type">x = L</label><select id="f-right-type"><option value="">choose…</option><option value="dirichlet">T prescribed (Dirichlet)</option><option value="flux">heat flux in (Neumann)</option><option value="convection">convection (Robin)</option><option value="insulated">insulated</option></select></div>
+      <div class="row" id="right-h-row"><label for="f-right-h">h</label><input type="text" id="f-right-h" placeholder="constant, h ≥ 0"></div>
       <div class="row" id="right-value-row"><label for="f-right-value" id="right-value-label">T(t)</label><input type="text" id="f-right-value" placeholder="number or function of t"></div>
-      <p class="hint">Heat flux q = k ∂T/∂n is positive when heat enters the rod (n: outward normal).</p>
+      <p class="hint" id="right-help"></p>
       <div class="row" id="rhocp-row"><label for="f-rhoCp">ρc_p</label><input type="text" id="f-rhoCp" placeholder="volumetric heat capacity"></div>
     </fieldset>
     <fieldset>
-      <legend>Time integration</legend>
-      <div class="row"><label for="f-theta">θ</label><select id="f-theta"><option value="1">1 · backward implicit</option><option value="0.5">1/2 · Crank–Nicolson</option><option value="0">0 · forward Euler</option></select></div>
-      <div class="row"><label for="f-dt">Δt</label><input type="text" id="f-dt" placeholder="time step"></div>
-      <div class="row"><label for="f-tEnd">t end</label><input type="text" id="f-tEnd" placeholder="multiple of Δt"></div>
+      <legend>Time integration (θ-method)</legend>
+      <div class="row"><label for="f-theta">scheme</label><select id="f-theta"><option value="1">θ = 1 · backward Euler</option><option value="0.5">θ = 1/2 · Crank–Nicolson</option><option value="0">θ = 0 · forward Euler</option><option value="custom">other θ…</option></select></div>
+      <div class="row" id="theta-custom-row"><label for="f-theta-custom">θ</label><input type="text" id="f-theta-custom" placeholder="0 ≤ θ ≤ 1"></div>
+      <div class="row"><label for="f-dt">time step Δt</label><input type="text" id="f-dt" placeholder="Δt > 0"></div>
+      <div class="row"><label for="f-tEnd">duration</label><input type="text" id="f-tEnd" placeholder="t end: a multiple of Δt"></div>
     </fieldset>
     <fieldset>
       <legend>Exact solution (optional)</legend>
       <div class="row"><label for="f-exact">T(x, t)</label><input type="text" id="f-exact" placeholder="leave empty if unknown"></div>
       <p class="hint">Used only for error analysis, after it passes sampled checks of the equation and conditions.</p>
     </fieldset>
+    <div class="run-bar">
+    <div class="setup-check" aria-live="polite">
+      <div class="label">Your problem</div>
+      <div id="rod"></div>
+      <p id="setup-status"></p>
+      <div id="setup-fix"></div>
+    </div>
     <button type="submit" class="primary" id="run">Run simulation</button>
     <div class="error" id="error" role="alert"></div>
+    </div>
   </form>
 
   <main>
     <section class="panel empty" id="empty">
       <h3>No simulation yet</h3>
-      <p>Enter the coefficient, domain, initial and boundary conditions and the time settings, then run the simulation. Every figure on this page is drawn from that computation.</p>
+      <p>Define the problem on the left: rod and material, heat source, mesh, initial and boundary conditions, and time settings. “Your problem” above the Run button shows the rod and says what is still missing. Every figure on this page is drawn from your computation.</p>
     </section>
 
     <section class="panel" id="viewer" hidden>

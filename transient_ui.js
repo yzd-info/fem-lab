@@ -4,7 +4,7 @@
    render() çağırır (statik sayfadaki kuralın aynısı).
    BÖLÜM HARİTASI: 1. durum ve yardımcılar · 2. SVG grafiği · 3. aşamalar (3b. hata ve yakınsama; öğretim katmanı: ayrışım,
    mertebe inceleyici, ağ × Δt keşfi, notlar · 3c. ısı dengesi · 3d. keşif · 3e. çözüm kâğıdı) · 4. çizim döngüsü ·
-   5. oynatma ve olaylar
+   5. problem kurulumu (katman düzenleyici, canlı denetim, çubuk çizimi) · 6. oynatma ve olaylar
    ===================================================================== */
 (function () {
 'use strict';
@@ -21,7 +21,9 @@ const state = {
   form: null,                      // ekrandaki koşunun form metni (kâğıt bu koşuyu yazar, sonradan değiştirilen kutuları değil)
   camera: 'space', picked: null,   // 3B görünüm ve yüzeyde son tıklanan nokta
   compare: 'degree', comparison: null, compareBusy: false,
-  sheet: null, sheetBusy: false, sheetError: '', sheetStep: 0
+  sheet: null, sheetBusy: false, sheetError: '', sheetStep: 0,
+  /* Malzeme katmanları formun durumudur; kutular bu diziden çizilir. thickness son katmanda kullanılmaz. */
+  layers: [{ thickness: '', k: '', rho: '', cp: '', source: '' }], preview: null
 };
 try { const t = localStorage.getItem('fem-theme'); if (t === 'light' || t === 'dark') state.theme = t; } catch (e) { /* depolama kapalı olabilir */ }
 
@@ -137,7 +139,7 @@ const bcText = (d, side) => {
   if (bc.type === 'dirichlet') return `T(${x}, t) = ${tex}`;
   if (bc.type === 'insulated') return `\\dfrac{\\partial T}{\\partial x}(${x}, t) = 0 \\quad (\\text{insulated})`;
   if (bc.type === 'flux') return `k\\dfrac{\\partial T}{\\partial n} = q(t) = ${tex} \\quad (x = ${x};\\ q > 0 \\text{ heats the rod})`;
-  return `-k\\dfrac{\\partial T}{\\partial n} = h\\,(T - T_\\infty),\\quad h = ${texNumber(bc.h)},\; T_\\infty = ${tex}\\quad (x = ${x})`;
+  return `-k\\dfrac{\\partial T}{\\partial n} = h\\,(T - T_\\infty),\\quad h = ${texNumber(bc.h)},\\; T_\\infty = ${tex}\\quad (x = ${x})`;
 };
 const bcShort = (d, side) => ({ dirichlet: 'T prescribed', convection: 'convection', insulated: 'insulated', flux: 'heat flux' }[d.pb[side].type]);
 const alphaTex = (d) => (d.pb.alpha.every((a) => a === d.pb.alpha[0]) ? `\\alpha = ${texNumber(d.pb.alpha[0])}`
@@ -363,7 +365,10 @@ function drawHeat(d) {
     lines: [{ pts: [[0, 0], [tEnd, 0]], color: 'var(--c-mesh)', width: 1, dash: '3 3' },
       ...series.map(([key, color, , dash]) => ({ pts: heat.power.map((q) => [q.t, q[key]]), color, dash }))] });
   const profile = lib.data.fluxProfile(d, state.k), values = profile.flatMap((seg) => seg.q);
-  chart($('chart-c'), { height: 220, x: [0, d.pb.L], y: pad({ lo: Math.min(0, ...values), hi: Math.max(0, ...values) }), xLabel: 'x', yLabel: names.flux, vlines: meshLines(d),
+  /* Akı gerçekte sıfırsa (ör. t = 0'da sabit T₀) yuvarlama gürültüsü eksene yayılıp sinyal gibi görünmesin: eksen, koşunun
+     en büyük ısı gücünün küçük bir payından dar olmaz. */
+  const quiet = 1e-6 * (Math.max(0, ...powers.map(Math.abs)) || 1), low = Math.min(0, ...values), high = Math.max(0, ...values);
+  chart($('chart-c'), { height: 220, x: [0, d.pb.L], y: pad(high - low < quiet ? { lo: -quiet / 2, hi: quiet / 2 } : { lo: low, hi: high }), xLabel: 'x', yLabel: names.flux, vlines: meshLines(d),
     lines: profile.map((seg) => ({ pts: seg.x.map((x, i) => [x, seg.q[i]]), color: 'var(--c-basis)', width: 2.2 })) });
   legend([...series.map(([, color, text]) => ({ color, text })), { color: 'var(--c-basis)', text: `flux profile at t = ${fmt(d.times[state.k])} (jumps at element ends belong to the finite element solution)` }]);
 
@@ -799,10 +804,10 @@ function applyTheme() {
   document.querySelectorAll('[data-theme-choice]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.themeChoice === state.theme)));
 }
 function renderForm() {
-  $('n-out').textContent = $('f-n').value;
   const model = $('f-model').value;
   for (const el of document.querySelectorAll('[data-model]')) el.hidden = el.dataset.model !== model;
   $('equation').textContent = model === 'material' ? 'ρc_p ∂T/∂t = ∂/∂x(k ∂T/∂x) + Q' : '∂T/∂t = ∂/∂x(α ∂T/∂x) + Q/(ρc_p)';
+  $('theta-custom-row').hidden = $('f-theta').value !== 'custom';
   /* α biçiminde fiziksel Q, q, h ρc_p'ye bölünür; bu verilerden biri varsa ρc_p istenir. */
   let physical = $('f-source').value.trim() !== '';
   for (const side of ['left', 'right']) {
@@ -810,10 +815,18 @@ function renderForm() {
     $(`${side}-h-row`).hidden = type !== 'convection';
     $(`${side}-value-row`).hidden = !(type === 'convection' || type === 'dirichlet' || type === 'flux');
     $(`${side}-value-label`).textContent = type === 'convection' ? 'T∞(t)' : type === 'flux' ? 'q(t) in' : 'T(t)';
+    $(`${side}-help`).textContent = BOUNDARY_HELP[type] || 'Choose what happens at this end.';
     physical = physical || type === 'convection' || type === 'flux';
   }
   $('rhocp-row').hidden = !(model === 'diffusivity' && physical);
 }
+const BOUNDARY_HELP = {
+  dirichlet: 'The temperature of this end is T(t). The heat needed to hold it is computed.',
+  flux: 'Heat flux q(t) = k ∂T/∂n through this end; positive heats the rod, negative cools it.',
+  convection: 'Exchange with surroundings: −k ∂T/∂n = h (T − T∞). Heat enters when T∞(t) is above the end temperature.',
+  insulated: 'No heat crosses this end (q = 0).'
+};
+
 function render() {
   applyTheme();
   renderForm();
@@ -854,7 +867,95 @@ function render() {
   stage.draw(d);
 }
 
-/* ---------- 5. OYNATMA VE OLAYLAR ---------- */
+/* ---------- 5. PROBLEM KURULUMU ----------
+   Katman kutuları state.layers'tan çizilir; yalnız katman SAYISI değişince yeniden kurulur (yazarken imleç kaybolmasın),
+   aralık yazıları her girişte güncellenir. Bütün değerler readForm() ile tek bir form nesnesine toplanır. */
+const MAX_LAYERS = 8;
+const LAYER_FIELDS = [['k', 'k(x)', 'conductivity'], ['rho', 'ρ(x)', 'density'], ['cp', 'c_p(x)', 'specific heat']];
+function layerBoxes() {
+  const many = state.layers.length > 1;
+  const box = (i, key, label, placeholder) => `<div class="row"><label for="layer-${i}-${key}">${label}</label><input type="text" id="layer-${i}-${key}" data-layer="${i}" data-key="${key}" value="${esc(state.layers[i][key])}" placeholder="${placeholder}"></div>`;
+  return state.layers.map((layer, i) => {
+    const last = i === state.layers.length - 1;
+    const thickness = !many ? '' : last ? `<div class="row"><label>thickness</label><output id="layer-${i}-rest"></output></div>` : box(i, 'thickness', 'thickness', 'in the units of L');
+    return `<div class="layer"><div class="layer-head"><span><b>${many ? `Layer ${i + 1}` : 'Whole rod'}</b> <span id="layer-${i}-range"></span></span>${many ? `<button type="button" class="ghost" data-remove-layer="${i}">remove</button>` : ''}</div>
+      ${thickness}${LAYER_FIELDS.map(([key, label, placeholder]) => box(i, key, label, placeholder)).join('')}${many ? box(i, 'source', 'own Q', 'empty: Q(x, t) below') : ''}</div>`;
+  }).join('');
+}
+function buildLayers() {
+  $('layers').innerHTML = layerBoxes();
+  $('add-layer').disabled = state.layers.length >= MAX_LAYERS;
+}
+function updateRanges(ranges, L) {
+  ranges.forEach((range, i) => {
+    const label = $(`layer-${i}-range`), rest = $(`layer-${i}-rest`);
+    if (label) label.textContent = range.from !== null && range.to !== null ? `x = ${fmt(range.from)} … ${fmt(range.to)}` : '';
+    if (rest) rest.textContent = range.from !== null && L > 0 && L > range.from ? `${fmt(Number((L - range.from).toPrecision(12)))} (rest of the rod)` : 'rest of the rod';
+  });
+}
+/* Çubuk çizimi: katmanlar, eleman uçları, uç koşulları. Eleman ucuna düşmeyen katman sınırı kesik kalın çizgiyle ve
+   yazıyla gösterilir. Yalnız girilen veriden çizilir; eksik veride boş kalır. */
+function rodSvg(form, ranges) {
+  const L = Number(form.L), n = Number(form.n);
+  if (!(L > 0)) return '';
+  const W = 270, x0 = 8, x1 = W - 8, X = (v) => x0 + (x1 - x0) * v / L, material = form.model === 'material';
+  const drawn = material ? ranges : [{ from: 0, to: L }];
+  /* Eleman ucuna düşmeyen sınır burada belirlenir (başka bir hata önce bildirilse de çizim doğru kalsın). */
+  const onNode = (v) => { const at = v * n / L; return Math.abs(at - Math.round(at)) <= 1e-9 * Math.max(1, at); };
+  const fits = !(Number.isInteger(n) && n >= 1) || drawn.slice(0, -1).every((r) => r.to === null || onNode(r.to));
+  let s = `<svg viewBox="0 0 ${W} ${fits ? 74 : 87}" role="img" aria-label="rod with material layers, elements and boundary conditions">`;
+  drawn.forEach((r, i) => {
+    if (r.from === null || r.to === null) return;
+    s += `<rect x="${X(r.from)}" y="22" width="${X(r.to) - X(r.from)}" height="22" style="fill:var(--c-mesh)" opacity="${i % 2 ? 0.45 : 0.22}"/>`;
+    if (drawn.length > 1) s += `<text x="${(X(r.from) + X(r.to)) / 2}" y="37" text-anchor="middle">${i + 1}</text>`;
+  });
+  if (Number.isInteger(n) && n >= 1 && n <= 64) for (let e = 0; e <= n; e++) s += `<line x1="${X(e * L / n)}" x2="${X(e * L / n)}" y1="44" y2="50" style="stroke:var(--ink-2)"/>`;
+  drawn.slice(0, -1).forEach((r) => {
+    if (r.to === null) return;
+    const ok = onNode(r.to);
+    s += `<line x1="${X(r.to)}" x2="${X(r.to)}" y1="16" y2="52" style="stroke:var(${ok ? '--ink' : '--c-fem'})" stroke-width="${ok ? 1.5 : 2.5}" ${ok ? '' : 'stroke-dasharray="4 2"'}/>`;
+  });
+  const short = { dirichlet: 'T set', flux: 'flux', convection: 'convection', insulated: 'insulated', '': '?' };
+  s += `<text x="${x0}" y="11">x=0: ${short[form.left.type]}</text><text x="${x1}" y="11" text-anchor="end">x=L: ${short[form.right.type]}</text>`;
+  s += `<text x="${x0}" y="66">${Number.isInteger(n) && n >= 1 && n <= 64 ? `${n} element${n > 1 ? 's' : ''}, P${esc(form.p)}` : ''}</text><text x="${x1}" y="66" text-anchor="end">L = ${fmt(L)}</text>`;
+  if (!fits) s += `<text x="${x0}" y="81">dashed: layer boundary inside an element</text>`;
+  return s + '</svg>';
+}
+/* Hata mesajının hangi kutuya ait olduğu: mesajlar alan adıyla başlar. Bulunamazsa hiçbir kutu işaretlenmez. */
+function fieldOf(message) {
+  const layer = message.match(/^Layer (\d+) (thickness|k\(x\)|ρ\(x\)|c_p\(x\)|heat source)/);
+  if (layer) return `layer-${layer[1] - 1}-${{ thickness: 'thickness', 'k(x)': 'k', 'ρ(x)': 'rho', 'c_p(x)': 'cp', 'heat source': 'source' }[layer[2]]}`;
+  const table = [['Length', 'f-L'], ['L must', 'f-L'], ['k(x)', 'layer-0-k'], ['ρ(x)', 'layer-0-rho'], ['c_p(x)', 'layer-0-cp'], ['α', 'f-alpha'], ['ρc_p:', 'f-rhoCp'], ['Heat source', 'f-source'],
+    ['Elements', 'f-n-number'], ['Initial', 'f-T0'], ['Time step', 'f-dt'], ['Δt', 'f-dt'], ['Final time', 'f-tEnd'], ['The final time', 'f-tEnd'], ['θ', $('f-theta').value === 'custom' ? 'f-theta-custom' : 'f-theta']];
+  for (const [side, name] of [['left', 'Left end'], ['right', 'Right end']]) if (message.startsWith(name))
+    return `f-${side}-${message.startsWith(`${name}: choose`) ? 'type' : message.startsWith(`${name} h`) ? 'h' : 'value'}`;
+  return table.find(([start]) => message.startsWith(start))?.[1] || null;
+}
+let invalidField = null;
+function renderSetup() {
+  const form = readForm(), L = Number(form.L), ranges = lib.data.layerRanges(state.layers, L);
+  updateRanges(ranges, L);
+  const result = lib.data.preview(form), status = $('setup-status');
+  state.preview = result;
+  $('rod').innerHTML = rodSvg(form, ranges);
+  if (invalidField) $(invalidField)?.removeAttribute('aria-invalid');
+  invalidField = null;
+  status.className = result.ok && !result.warnings.length ? 'ready' : 'blocked';
+  if (result.ok) {
+    const limit = Number.isFinite(result.dtCritical) ? ` Stability limit Δt_cr = ${fmt(result.dtCritical)}.` : '';
+    status.textContent = `Ready to run: ${result.nodes} nodes (${result.unknowns} unknowns), element length h = ${fmt(result.h)}, ${result.steps} time step${result.steps > 1 ? 's' : ''}.${limit}${result.warnings.length ? ` Warning: ${result.warnings.join(' ')}` : ''}`;
+  } else {
+    status.textContent = `Not ready: ${result.message}`;
+    const untouched = !String(form.L).trim();
+    if (!untouched) { invalidField = fieldOf(result.message); if (invalidField) $(invalidField)?.setAttribute('aria-invalid', 'true'); }
+  }
+  $('setup-fix').innerHTML = result.compatible?.length ? `<span>Use</span>${result.compatible.slice(0, 5).map((n) => `<button type="button" class="ghost" data-use-n="${n}">n = ${n}</button>`).join('')}` : '';
+}
+let setupTimer = null;
+const scheduleSetup = () => { clearTimeout(setupTimer); setupTimer = setTimeout(() => { if (lib) renderSetup(); }, 150); };
+function setElements(n) { $('f-n').value = n; $('f-n-number').value = n; }
+
+/* ---------- 6. OYNATMA VE OLAYLAR ---------- */
 function stop() { clearTimeout(timer); timer = null; state.playing = false; }
 function tick() {
   clearTimeout(timer);
@@ -871,9 +972,11 @@ function goToStage(i) {
   if (!STAGES[state.stage].time) stop();
   render();
 }
+/* Formun TEK okunduğu yer. n sayı kutusundan okunur: yazılan geçersiz değer sürgü tarafından sessizce kırpılmasın. */
 const readForm = () => ({
-  model: $('f-model').value, interfaces: $('f-interfaces').value, k: $('f-k').value, rho: $('f-rho').value, cp: $('f-cp').value, source: $('f-source').value,
-  L: $('f-L').value, n: $('f-n').value, p: $('f-p').value, alpha: $('f-alpha').value, rhoCp: $('f-rhoCp').value, theta: $('f-theta').value,
+  model: $('f-model').value, layers: state.layers.map((layer) => ({ ...layer })), source: $('f-source').value,
+  L: $('f-L').value, n: $('f-n-number').value, p: $('f-p').value, alpha: $('f-alpha').value, rhoCp: $('f-rhoCp').value,
+  theta: $('f-theta').value === 'custom' ? $('f-theta-custom').value : $('f-theta').value,
   dt: $('f-dt').value, tEnd: $('f-tEnd').value, T0: $('f-T0').value,
   left: { type: $('f-left-type').value, h: $('f-left-h').value, value: $('f-left-value').value },
   right: { type: $('f-right-type').value, h: $('f-right-h').value, value: $('f-right-value').value }
@@ -888,7 +991,8 @@ function run(event) {
   setTimeout(() => {
     try {
       if (!lib) throw new Error('The solver files have not loaded yet. Open this page through server.py.');
-      const form = readForm(), data = lib.data.simulate(form);
+      /* Kâğıt ve sunucu da çözücünün okuduğu aynı biçimi alır. */
+      const form = lib.data.canonicalForm(readForm()), data = lib.data.simulate(form);
       const first = !state.data;
       Object.assign(state, { exactText: $('f-exact').value.trim(), report: null, reportBusy: false, grid: null, gridBusy: false, gridCell: null, pair: { space: null, time: null } });
       Object.assign(state, { form, comparison: null, picked: null, sheetError: '', sheetStep: 0 });
@@ -904,7 +1008,29 @@ function run(event) {
 }
 
 $('form').addEventListener('submit', run);
-$('form').addEventListener('input', () => { if (state.data) { state.stale = true; stop(); } render(); });
+$('layers').addEventListener('input', (e) => { const i = e.target.dataset.layer; if (i !== undefined) state.layers[Number(i)][e.target.dataset.key] = e.target.value; });
+$('layers').addEventListener('click', (e) => {
+  const i = e.target.dataset?.removeLayer;
+  if (i === undefined) return;
+  state.layers.splice(Number(i), 1);
+  buildLayers(); changed();
+});
+$('add-layer').addEventListener('click', () => {
+  if (state.layers.length >= MAX_LAYERS) return;
+  state.layers.push({ thickness: '', k: '', rho: '', cp: '', source: '' });
+  buildLayers(); changed();
+});
+$('setup-fix').addEventListener('click', (e) => { const n = e.target.dataset?.useN; if (n !== undefined) { setElements(n); changed(); } });
+$('f-n').addEventListener('input', () => { $('f-n-number').value = $('f-n').value; });
+$('f-n-number').addEventListener('input', () => { const n = Number($('f-n-number').value); if (Number.isInteger(n) && n >= 1 && n <= 64) $('f-n').value = n; });
+/* Girdi değişti: ekrandaki sonuç artık "eski"dir; kurulum denetimi yenilenir. */
+function changed() {
+  if (state.data) { state.stale = true; stop(); }
+  render();
+  scheduleSetup();
+}
+$('form').addEventListener('input', changed);
+$('form').addEventListener('change', changed);
 $('stages').addEventListener('click', (e) => { const b = e.target.closest('[data-stage]'); if (b) goToStage(Number(b.dataset.stage)); });
 $('prev-stage').addEventListener('click', () => goToStage(state.stage - 1));
 $('next-stage').addEventListener('click', () => goToStage(state.stage + 1));
@@ -966,6 +1092,7 @@ document.querySelectorAll('[data-theme-choice]').forEach((b) => b.addEventListen
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', render);
 window.addEventListener('resize', render);
 
+buildLayers();
 render();
-loadLibraries().then((loaded) => { lib = loaded; }).catch((e) => { $('error').textContent = `The solver could not be loaded (${e.message}). Start server.py and open http://localhost:8000/transient.html.`; });
+loadLibraries().then((loaded) => { lib = loaded; renderSetup(); }).catch((e) => { $('error').textContent = `The solver could not be loaded (${e.message}). Start server.py and open http://localhost:8000/transient.html.`; });
 })();

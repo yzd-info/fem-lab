@@ -315,6 +315,13 @@ the time-dependent problem is still uniquely solvable, and no artificial conditi
 class only; it is not a general transient FEM solver. Extensions beyond the textbook are listed in
 [docs/TRANSIENT.md](docs/TRANSIENT.md).
 
+**Setting up your own problem.** In the left panel: rod length; one material or up to 8 layers, each with a thickness
+(the last fills the rest), k, ρ, c_p and optionally its own source; the source Q(x, t); elements n and degree P1–P4;
+T(x, 0); an independent condition at each end with its value or h and T∞; the θ-scheme (any θ in [0, 1]), Δt and the
+duration. While you type, **Your problem** draws the rod and says what is missing or that it is ready to run; if a
+layer boundary falls inside an element, it offers element counts that fit. Each control is described in
+[docs/TRANSIENT.md](docs/TRANSIENT.md#defining-a-problem). Inputs are not kept after a page reload.
+
 **What you can explore**
 
 | | |
@@ -343,8 +350,8 @@ levels can oscillate; the page says when this can happen.
 At t = 100 s the first two nodal temperatures are **62.157** and **43.086**, as in the textbook. The test suite checks
 these two values. Number fields on this page accept `e` notation; expressions in x or t do not.
 
-**A layered example** (materials model): L `1`, interfaces `0.5`, k `1; 8 + x`, ρ `2`, c_p `1; 3`, Q `4x + sin(5t)`,
-T(x, 0) `1 + x - x^2`, heat flux in `1 + 2t` at x = 0, convection h `4`, T∞ `2` at x = L, n 8, P3, θ ½, Δt `0.01`,
+**A layered example** (materials model): L `1`; press *+ Add material layer*; layer 1: thickness `0.5`, k `1`, ρ `2`,
+c_p `1`; layer 2: k `8 + x`, ρ `2`, c_p `3`; Q `4x + sin(5t)`, T(x, 0) `1 + x - x^2`, heat flux in `1 + 2t` at x = 0, convection h `4`, T∞ `2` at x = L, n 8, P3, θ ½, Δt `0.01`,
 t end `0.5`. The initial state does not satisfy these boundary conditions, so with θ = ½ the heat balance stage warns
 about oscillating fluxes; compare with θ = 1.
 
@@ -439,6 +446,7 @@ node tests_transient.js
 python3 tests_transient.py
 node tests_transient_physics.js
 node tests_transient_ui.js
+node tests_transient_setup.js
 python3 verification/transient_skfem.py
 python3 verification/transient_physics_skfem.py
 node tests_transient_error.js
@@ -464,13 +472,14 @@ python3 run_checks.py
 | `tests_transient.py` (24 checks) | heat solver against a second discretisation in exact rational arithmetic |
 | `tests_transient_physics.js` (143 checks) | materials, interfaces, source, flux, Robin, P4, all nine boundary pairs, energy balance, fluxes |
 | `tests_transient_ui.js` (84 checks) | data drawn on the time-dependent page against the solver output |
+| `tests_transient_setup.js` (68 checks) | problem setup: every form control reaches the solver and the sheet request |
 | `transient_skfem.py` (82 checks) | heat solver (diffusivity form) against scikit-fem and SciPy, and against analytical solutions |
 | `transient_physics_skfem.py` (208 checks) | heat solver (materials form) against scikit-fem and SciPy |
 | `tests_transient_error.js` (76 checks) | error norms, exact-solution checks, convergence orders |
 | `tests_transient_teaching.js` (58 checks) | error decomposition, mesh × time step exploration, interpretation notes |
 | `tests_transient_sheet.py` (86 checks) | heat solution sheet against the browser solution, content, invalid input, LaTeX, server routes |
 
-The drawing code of the time-dependent page has no automated browser test.
+The time-dependent page has no automated test in a real browser: its layout and drawing were checked by hand.
 
 GitHub Actions runs these on every pull request and every push to `main`, with Python 3.9 and 3.12.
 </details>
