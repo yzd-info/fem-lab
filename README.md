@@ -452,6 +452,7 @@ python3 verification/transient_physics_skfem.py
 node tests_transient_error.js
 node tests_transient_teaching.js
 python3 tests_transient_sheet.py
+python3 tests_transient_sheet_campaign.py
 ```
 
 Or all of the above, plus syntax and consistency checks, with one command:
@@ -478,6 +479,7 @@ python3 run_checks.py
 | `tests_transient_error.js` (76 checks) | error norms, exact-solution checks, convergence orders |
 | `tests_transient_teaching.js` (58 checks) | error decomposition, mesh × time step exploration, interpretation notes |
 | `tests_transient_sheet.py` (107 checks) | heat solution sheet against the browser solution, content, invalid input, LaTeX, server routes |
+| `tests_transient_sheet_campaign.py` (104 checks) | heat solution sheet campaign SS01–SS20: numbers in the sheet text against independent expectations, warnings, verification statuses, LaTeX |
 
 The time-dependent page has no automated test in a real browser: its layout and drawing were checked by hand.
 

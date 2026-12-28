@@ -358,23 +358,65 @@ With general initial data the coefficient of the unstable mode is compared with 
 
 ## Solution sheet
 
-`transient_sheet.py`, reached through the same `/api/sheet` and `/api/pdf` routes as the static sheet, using its safe
-parser (with t as an additional variable), formatters, shape function derivation and LaTeX document. Sections: physical
-problem, governing equation, initial and boundary conditions, material properties, assumptions, weak form derivation,
-boundary terms, spatial discretisation, basis functions, element matrices, global assembly, time discretisation,
-θ-method, the linear system of a chosen step, parameters, results, heat balance and checks, error and verification
-information, interpretation, limits.
+`transient_sheet.py` (derivation and layout) and `transient_checks.py` (verification, diagnostics, input traceability),
+reached through the same `/api/sheet` and `/api/pdf` routes as the static sheet, using its safe parser (with t as an
+additional variable), formatters, integral steps, shape function derivation and LaTeX document. Sections (26):
+physical problem, **input data and traceability**, governing equation, initial and boundary conditions, material
+properties, assumptions, weak form derivation, boundary terms, spatial discretisation, basis functions, **element
+integrals and matrices**, **element load vectors**, global assembly, time discretisation, θ-method, the linear system of
+a chosen step, parameters, results, heat balance and checks, **error analysis**, **convergence studies**,
+**verification**, **warnings and diagnostics**, interpretation, limits. The bold sections are new.
 
-- It is a **second implementation** in Python of the same formulas; the page shows the differences from the browser
-  solution (nodal values, the chosen step, M, K, H up to 65 nodes, stored energy). Agreement does not prove the
-  formulation.
-- Element matrices with constant coefficients are written exactly (rational factors). Variable coefficients and the
-  source use 16-point Gauss quadrature and are marked approximate.
-- An optional exact solution is checked by SymPy (equation, initial and boundary conditions): *verified symbolically*,
-  or *verified numerically at sample points (not a proof)*, otherwise rejected. Only then are its errors printed.
-  Without it the sheet says that accuracy is not assessed.
+- **Element integrals.** Constant coefficients: every integral M_ij and K_ij (i ≤ j) of the first group is written as
+  substituted product → expanded integrand → antiderivative → value, in exact rational arithmetic; further constant
+  groups (equal k and ρc_p) are listed with their factors and matrices (all groups are shown up to 12; beyond that a
+  factor table for every element and the matrices of the first three groups and the last). Variable coefficients and
+  sources are **not** integrated symbolically: the 16-point Gauss table is printed, one entry (1,1) is worked out
+  point by point, and the element matrices are marked approximate (≤ 6 variable elements in full, else the first four
+  and the last). Without symbolic time (server fallback) the integral steps are omitted and the sheet says so.
+- **Load vectors.** The implementation is stated (separable source: spatial vectors computed once and scaled; otherwise
+  quadrature at every level), one entry is worked out, and the element vectors at t_n and t_{n+1} of the shown step are
+  tabulated (identical rows grouped; at most 16 rows), then the boundary contributions.
+- **Assembly and step.** Local → global table, shared-node sums, M, K, H, F at both levels, prescribed/free nodes;
+  the step section names which step it is (first / intermediate / last; chosen on the page) and writes the left-hand
+  matrix, the carried term, the load, the replaced rows, the reduced system and the residual. The left-hand matrix is
+  constant over the steps, the right-hand side is not: the sheet says that its numbers belong to this step only.
+- **Errors.** Only with a verified exact solution: nodal, sampled maximum (a lower estimate), L² and H¹ seminorm, at
+  the shown step and at the final time, absolute and relative, plus a pointwise table. Otherwise "NOT assessed".
+- **Convergence studies.** The sheet does not run them. If the Error analysis of the page was run **for the same run**
+  (n, p, Δt, θ, t_end), its spatial and temporal tables, observed rates, theoretical orders and the reliability flags
+  of `transient_error.js` are passed to the sheet (`sheetExtras` in `transient_data.js`) and printed, labelled as
+  computed by the browser. Nothing is recomputed in Python. Analysis of another run is refused and the sheet says so.
+- **Verification.** Ten to eleven numbered checks, each with class, criterion, result, what it shows and what it does
+  not show, and a status PASS / CONDITIONAL / FAIL / NOT VERIFIED / NOT APPLICABLE (no overall score):
+
+| Check | Class | Content |
+|---|---|---|
+| V1 | independent evaluation | every input read by the whitelist parser and by SymPy's own grammar (5 sample points) |
+| V2 | independent evaluation | assembled M, K, H, F against mpmath/SymPy continuous integrals of the entered data for all polynomials of degree ≤ p; shares the weak form |
+| V3–V5 | solver consistency | initial state, prescribed temperatures at every step, row-by-row step residual (at most 500 evenly spaced steps for long runs; stated) |
+| V6 | algebraic identity | discrete energy balance; at Dirichlet and flux ends it holds by construction (stated) |
+| V7 | continuous reference | total heat entering equals the integral of the data; only when no end temperature or convection is prescribed and the data do not depend on time |
+| V8 | continuous reference | the user's exact solution (symbolic PASS; numeric-only CONDITIONAL; rejected FAIL) |
+| V9 | – | accuracy: always NOT VERIFIED (no criterion is defined) |
+| V10 | cross-check | browser final temperatures and stored energy |
+| V11 | cross-check | page error norms against the sheet's, with an exact solution |
+
+- **Warnings** come only from conditions the engine measures or documents: incompatible initial and boundary data,
+  time step above the θ < ½ limit, stiff negative amplification, the sheet's own 16-vs-24-point quadrature check, the
+  browser's quadrature check, no temperature anchor, time-dependent data sampled at the levels, numerical integration,
+  a rejected exact solution, no convergence study. Each states condition, meaning, impact and limitation. No new
+  thresholds. "None occurred" is not a statement of correctness.
+- **Traceability.** Every input actually used: received text, internal value, meaning, SI unit, equivalence. Fields not
+  used by the chosen model are never printed (they are unvalidated). The program converts no units and checks none.
+- The sheet is a **second implementation** in Python of the same formulas; agreement with the browser does not prove the
+  formulation. No check in the sheet is independent third-party validation.
 - The interpretation section consists of fixed statements triggered by computed quantities; no language model is used.
-- The server never accepts LaTeX from the browser. Without `pdflatex` the page falls back to the print dialog.
+  No analytical solution is searched for automatically; only an expression entered by the user is used.
+- The server never accepts LaTeX or free text from the browser: the browser data are read with a strict numeric schema
+  (finite numbers and fixed status words only). Without `pdflatex` the page falls back to the print dialog.
+- Run time: the 64-element P4 case with 20 000 steps needs about 20–40 s of CPU, below the server limit of 60 s for
+  the symbolic attempt (the numeric fallback has another 60 s). The checks added about 5 s over the earlier sheet.
 
 ## Supported scope
 
@@ -457,6 +499,7 @@ python3 run_checks.py --transient
 | `node tests_transient_error.js` | norms, exact-solution checks, convergence orders |
 | `node tests_transient_teaching.js` | decomposition, exploration, notes |
 | `python3 tests_transient_sheet.py` | sheet against the browser solution, sheet content, exact-solution verdicts, invalid and hostile input, LaTeX compilation (skipped without `pdflatex`), server routes |
+| `python3 tests_transient_sheet_campaign.py` | solution sheet campaign SS01–SS20 (104 checks): numbers read from the sheet text against expectations built without the application's functions |
 
 The two scikit-fem scripts need `python3 -m pip install -r verification/requirements-verify.txt` (scikit-fem 11.0.0,
 with NumPy and SciPy); they fail, they do not skip, without it. The application does not need them. Each command is a
@@ -467,6 +510,37 @@ covers the wiring from the controls to the solver but not layout, SVG or 3D draw
 for syntax. The fake page fails the test if a form control is added without a check for it. In one-off runs on copies,
 twelve deliberate disconnections or faults (for example an ignored box, swapped ends, a dropped layer source, an
 unused extra box) each made it fail.
+
+### Solution sheet campaign (SS01–SS20)
+
+Separate from the engine campaign T01–T10 (their records and decisions are unchanged). `tests_transient_sheet_campaign.py`
+reads the numbers from the **text** of the sheet and compares them with expectations that do not call the
+application: exact rational Lagrange matrices (P1–P4), the closed-form discrete solution of one Fourier mode
+(θ = 1, ½, ¾), hand-solved steady problems (constant, linear, two layers, source of either sign, Robin), solutions
+represented exactly in space and time (T = (1 + t)(1 + x²), all nine boundary pairs), own Gaussian elimination and
+Simpson integration for the error norms and for one θ step. Pre-registered acceptance criteria are in the file header
+(6 digits printed: 2·10⁻⁵ relative; two digits in scientific notation: 6 %). Covered: constant T, steady linear,
+two-layer steady, single mode, positive and negative source, spatial and temporal convergence tables with orders,
+Neumann, Robin, mixed, manufactured, time-dependent data, with and without exact solution, wrong exact solution,
+warning presence and absence, quadrature kink, variable coefficients, abbreviation of large meshes, structure of the
+sheet, hostile and mismatched browser data, LaTeX compilation of seven sheets. Invalid input is covered by
+`tests_transient_sheet.py`.
+
+*Mutation controls* (one-off, on temporary copies): 14 deliberate faults in the sheet and its data path (swapped error
+columns, dropped integral steps, dropped warning, V2 comparison disabled, mixed load levels, wrong convergence column,
+printed unused field, deleted section, wrong carried term, swapped space/time study, reversed flux sign in V7,
+silenced warnings, wrong matrix printed). 13 were caught at the first run; the load-level fault (t_n ↔ t_{n+1}) was
+**not** caught, SS20 was added, and it is caught.
+
+*Criterion corrections after the first run* (disclosed): the SS01 criterion "V1–V7 PASS" was wrong, because V7 is
+by definition not applicable when an end temperature is prescribed; it became "V1–V6 PASS, V7 NOT APPLICABLE". Two
+test-reader bugs (a wrong matrix marker in SS03, a wrong reference-step reader in SS10) were fixed, and one check that had been
+written so that it could never fail was replaced before the first complete run; no tolerance was changed.
+
+Not covered: the sheet in other browsers or a narrow pane (long text lines scroll horizontally), PDF layout beyond
+compilation, extreme conductivity ratios, and the accuracy of results (V9 is always NOT VERIFIED). One manual run in
+the built-in browser (a variable-coefficient P2 problem with exact solution, before and after the error analysis) was
+made for this change; it is not automated.
 
 ### Kinds of evidence
 
@@ -532,7 +606,7 @@ in browsers other than the one used for manual checks.
 | `transient_notes.js`, `tests_transient_teaching.js` | interpretation notes; tests of the teaching layer |
 | `verification/transient_ref.py` | independent reference |
 | `verification/transient_skfem.py`, `verification/transient_physics_skfem.py` | verification against scikit-fem and SciPy |
-| `transient_sheet.py`, `tests_transient_sheet.py` | solution sheet and its tests |
+| `transient_sheet.py`, `transient_checks.py`, `tests_transient_sheet.py`, `tests_transient_sheet_campaign.py` | solution sheet, its verification layer, and their tests |
 | `tests_transient.js`, `tests_transient.py`, `tests_transient_ui.js`, `tests_transient_physics.js`, `tests_transient_setup.js` | tests, run in CI |
 | `run_checks.py` | runs all local checks |
 | `docs/TRANSIENT.md` | this page |
