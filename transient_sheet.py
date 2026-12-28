@@ -16,8 +16,10 @@ PROBLEM VE İŞARET KURALI transient_core.js başlığındakiyle aynıdır:
 SAYILAR: sabit katsayılı eleman matrisleri KESİN (rasyonel) yazılır. Değişken katsayı ve kaynak integralleri 16 noktalı
 Gauss–Legendre ile alınır (31. dereceye kadar polinomda tam) ve "≈" ile işaretlenir. Zaman adımlama çift duyarlıktır.
 
+DOĞRULAMA, TANI VE İZLENEBİLİRLİK transient_checks.py'dedir (hesap yapar, LaTeX üretmez).
+
 BÖLÜM HARİTASI: 1. girdi · 2. kuadratür ve bant cebiri · 3. uzay · 4. zaman ve denge · 5. analitik çözüm ·
-6. kâğıt · 7. giriş
+6. kâğıt (6a eleman–montaj–zaman, 6b hata–doğrulama–uyarı) · 7. giriş
 """
 import math
 import textwrap
@@ -25,6 +27,7 @@ import textwrap
 import sympy as sp
 
 import fem_sheet as base
+import transient_checks as checks
 from fem_sheet import UserError, dec, tex_matrix, tex_column
 
 x, s = base.x, base.s
@@ -33,6 +36,10 @@ MAX_ELEMENTS, MAX_STEPS, GAUSS_POINTS = 64, 20000, 16
 SIDES = ('left', 'right')
 BC_TYPES = ('dirichlet', 'flux', 'convection', 'insulated')
 MATRIX_LIMIT = 65          # çapraz kontrol için gönderilen en büyük düğüm sayısı
+SAMPLES_PER_ELEMENT = 40   # en büyük hata için eleman başına örnek sayısı (alt tahmin)
+CHECK_POINTS = 24          # kuadratür tanısında karşılaştırılan kural
+GROUP_LIMIT, VARIABLE_LIMIT, LOAD_ROWS = 12, 6, 16
+TRACE_RAW, TRACE_TEX = 30, 90     # bundan uzun girdi ifadeleri izlenebilirlik tablosunun altında ayrıca yazılır   # kâğıtta kısaltma sınırları; her kısaltma metinde söylenir
 
 
 # ---------- 1. GİRDİ ----------
@@ -256,7 +263,9 @@ class Space:
         shapes = [sp.lambdify(s, Nk, 'math') for Nk in reference]
         slopes = [sp.lambdify(s, sp.diff(Nk, s), 'math') for Nk in reference]
         self.rule = [(ui, w / 2, [float(f(ui)) for f in shapes], [float(f(ui)) for f in slopes]) for ui, w in zip(u, weights)]
-        self.shapes = shapes
+        self.shapes, self.slopes = shapes, slopes
+        self.time = t                                          # doğrulama katmanı aynı zaman simgesini kullansın
+        self.initial = numeric(pb['T0'], 'The initial condition')
         scale = float(pb['scale'])
         self.scale = scale
         self.M = [[0.0] * self.count for _ in range(self.count)]
@@ -359,6 +368,24 @@ class Space:
             F = [total + a * v for total, v in zip(F, vector)]
         return F
 
+    def element_load(self, e, tv, rule=None):
+        """Elemanın kaynak yük vektörü F_Q^(e)(t), montajdaki kuralla (rule verilirse onunla: kuadratür tanısı)."""
+        if not self.pb['sources']:
+            return [0.0] * (self.p + 1)
+        if not hasattr(self, 'source_functions'):
+            self.source_functions = [numeric(q, 'The heat source Q') for q in self.element_source]
+        f, out = self.source_functions[e], [0.0] * (self.p + 1)
+        for u, w, N, _ in (rule or self.rule):
+            value = f((e + u) * self.h, tv) * w * self.h * self.scale
+            for a in range(self.p + 1):
+                out[a] += N[a] * value
+        return out
+
+    def reference_rule(self, points):
+        """[0, 1] üzerinde (u, w, N, dN): montajın kuralıyla aynı yapı, istenen nokta sayısında."""
+        z, weights = gauss_legendre(points)
+        return [((v + 1) / 2, w / 2, [float(f((v + 1) / 2)) for f in self.shapes], [float(f((v + 1) / 2)) for f in self.slopes]) for v, w in zip(z, weights)]
+
     def boundary_load(self, side, tv):
         end = self.ends[side]
         if end['type'] == 'convection':
@@ -406,8 +433,9 @@ class Space:
 
 
 # ---------- 4. ZAMAN VE DENGE ----------
-def march(space, keep):
-    """θ-yöntemi; keep: saklanacak düzeyler. Dönüş: düzeyler, seçili adımın sistemi, enerji ve denge toplamları."""
+def march(space, keep, observer=None):
+    """θ-yöntemi; keep: saklanacak düzeyler. observer(k, T_eski, T_yeni, F_eski, F_yeni, t): her adımdan sonra çağrılır
+    (doğrulama katmanı için; sayıları değiştirmez). Dönüş: düzeyler, seçili adımın sistemi, enerji ve denge toplamları."""
     pb = space.pb
     dt, theta, steps, chosen = float(pb['dt']), float(pb['theta']), pb['steps'], pb['step']
     M, A, band, free, fixed = space.M, space.A, space.p, space.free, space.fixed
@@ -431,7 +459,8 @@ def march(space, keep):
         tv = t_end if k == steps else k * dt
         now = space.forces(tv)
         load = [dt * (theta * a + (1 - theta) * b) for a, b in zip(now['F'], previous['F'])]
-        full = [a + b for a, b in zip(band_matvec(rhs_matrix, T, band), load)]
+        carried = band_matvec(rhs_matrix, T, band)
+        full = [a + b for a, b in zip(carried, load)]
         values = [(node, f(0.0, tv)) for node, f in dirichlet]
         new = [0.0] * space.count
         for node, v in values:
@@ -484,9 +513,12 @@ def march(space, keep):
             magnitude = max(max(sum(abs(a * c) for a, c in zip(row, new)), abs(bi)) for row, bi in zip(matrix, b))
             system = {'t0': (k - 1) * dt, 't1': tv, 'A': matrix, 'b': b, 'F0': previous['F'], 'F1': now['F'], 'previous': list(T), 'next': list(new),
                       'free_rhs': [full[i] - sum(lhs[i][node] * v for node, v in values) for i in free],
-                      'free_lhs': [[lhs[i][j] for j in free] for i in free], 'residual': gap / magnitude if magnitude else gap}
+                      'free_lhs': [[lhs[i][j] for j in free] for i in free], 'residual': gap / magnitude if magnitude else gap,
+                      'lhs': [list(row) for row in lhs], 'carried': carried, 'load': load, 'full': full, 'values': values}
             chosen_record = dict(record, residual=residual, energy0=now_energy, energy1=new_energy)
             levels[k] = list(new)
+        if observer:
+            observer(k, T, new, previous['F'], now['F'], tv)
         T, previous, now_energy = new, now, new_energy
         if k in keep:
             levels[k] = list(new)
@@ -544,14 +576,33 @@ def verify_exact(pb, candidate):
 
 
 def exact_errors(space, T, u, t_end):
-    f = numeric(u, 'The exact solution')
+    """Doğrulanmış analitik çözüme göre t = t_end hataları: düğüm, örneklenmiş en büyük (ALT tahmin), L², H¹ yarı normu;
+    göreli değerler için tam çözümün aynı ölçüleri. Neden tarayıcıdan alınmaz: bu, kâğıdın kendi (Python) çözümünün
+    hatasıdır; iki tarafın normları ayrıca karşılaştırılır (V11)."""
+    f, df = numeric(u, 'The exact solution'), numeric(sp.diff(u, x), 'The x derivative of the exact solution')
     nodal = max(abs(v - f(xv, t_end)) for v, xv in zip(T, space.nodes))
-    total = 0.0
+    scale_nodal = max(abs(f(xv, t_end)) for xv in space.nodes)
+    l2 = h1 = norm_l2 = norm_h1 = largest = scale_max = 0.0
+    where = 0.0
     for e in range(space.pb['n']):
-        for q, w, N, _ in space.rule:
-            uh = sum(N[a] * T[e * space.p + a] for a in range(space.p + 1))
-            total += w * space.h * (uh - f((e + q) * space.h, t_end)) ** 2
-    return {'nodal': nodal, 'l2': math.sqrt(total)}
+        local = [T[e * space.p + a] for a in range(space.p + 1)]
+        for q, w, N, dN in space.rule:
+            xv = (e + q) * space.h
+            exact, slope = f(xv, t_end), df(xv, t_end)
+            l2 += w * space.h * (sum(Na * v for Na, v in zip(N, local)) - exact) ** 2
+            h1 += w * space.h * (sum(d * v for d, v in zip(dN, local)) / space.h - slope) ** 2
+            norm_l2 += w * space.h * exact ** 2
+            norm_h1 += w * space.h * slope ** 2
+        for i in range(SAMPLES_PER_ELEMENT + 1):
+            xv = space.length if (e == space.pb['n'] - 1 and i == SAMPLES_PER_ELEMENT) else (e + i / SAMPLES_PER_ELEMENT) * space.h
+            exact = f(xv, t_end)
+            gap = abs(space.value(T, xv) - exact)
+            scale_max = max(scale_max, abs(exact))
+            if gap > largest:
+                largest, where = gap, xv
+    points = [(xv, f(xv, t_end), space.value(T, xv)) for xv in (space.length * i / 4 for i in range(5))]
+    return {'nodal': nodal, 'l2': math.sqrt(l2), 'h1': math.sqrt(h1), 'max': largest, 'max_at': where,
+            'norms': {'nodal': scale_nodal, 'l2': math.sqrt(norm_l2), 'h1': math.sqrt(norm_h1), 'max': scale_max}, 'points': points}
 
 
 # ---------- 6. KÂĞIT ----------
@@ -579,13 +630,29 @@ def lx(value):
     return sp.latex(value)
 
 
+def wrapped(text, width=92):
+    """Cümleyi sözcük sınırından satırlara böler; metin kipinde (text komutu içinde) LaTeX hatası verecek karakterleri
+    kaçırır. c_p alt simge karakteriyle yazılır."""
+    lines = textwrap.wrap(text.replace('c_p', 'cₚ'), width, break_long_words=False, break_on_hyphens=False)
+    # Metin kipinde LaTeX'e özel kalan karakterler kaçırılır: bir uyarı ya da ölçüt cümlesi .tex derlemesini bozamaz.
+    return [''.join('\\' + ch if ch in '_%&#' else ch for ch in line) for line in lines]
+
+
 def words(text, width=92):
     """Metin satırları. fem_sheet.text_block yalnız virgülden böler; uzun cümle .tex'te okunmayacak kadar küçülürdü,
-    bu yüzden burada SÖZCÜK sınırından bölünür. Metin kipinde (text komutu içinde) alt çizgi LaTeX hatasıdır; c_p alt simge karakteriyle yazılır."""
-    lines = textwrap.wrap(text.replace('c_p', 'cₚ'), width, break_long_words=False, break_on_hyphens=False)
+    bu yüzden burada SÖZCÜK sınırından bölünür."""
+    lines = wrapped(text, width)
     if len(lines) == 1:
         return f'\\text{{{lines[0]}}}'
     return '\\begin{aligned} ' + ' \\\\ '.join(f'&\\text{{{line}}}' for line in lines) + ' \\end{aligned}'
+
+
+def record(title, fields):
+    """Başlık ve girintili alanlar TEK sola dayalı blokta: bir denetimin ya da uyarının parçaları birbirinden kopmaz."""
+    lines = [f'&\\text{{{line}}}' for line in wrapped(title)]
+    for text in fields:
+        lines += [f'&\\quad\\text{{{line}}}' for line in wrapped(text, 88)]
+    return '\\begin{aligned} ' + ' \\\\ '.join(lines) + ' \\end{aligned}'
 
 
 def data_tex(value):
@@ -632,7 +699,393 @@ def rows_of(space, e):
     return [e * space.p + a for a in range(space.p + 1)]
 
 
-def build_sheet(pb, space, run, exact, lambda_max):
+# ---------- 6a. KÂĞIT: ELEMAN, YÜK, MONTAJ, ZAMAN BÖLÜMLERİ ----------
+def element_groups(space):
+    """Aynı (k, ρc_p) ifadesine sahip sabit katsayılı elemanlar özdeş matris verir (eşit h); değişken katsayılı her
+    eleman ayrı gruptur. Gruplama ölçütü kâğıda yazılır."""
+    groups = []
+    for item in space.elements:
+        key = (item['k'], item['c']) if item['constant'] else ('variable', item['e'])
+        found = next((g for g in groups if g['key'] == key), None)
+        if found:
+            found['members'].append(item['e'] + 1)
+        else:
+            groups.append({'key': key, 'item': item, 'members': [item['e'] + 1]})
+    return groups
+
+
+def member_label(members):
+    return ', '.join(map(str, members)) if len(members) <= 8 else f'{members[0]}, {members[1]}, …, {members[-1]} ({len(members)} elements)'
+
+
+def element_section(D, pb, space, symbolic):
+    material, p = pb['model'] == 'material', pb['p']
+    k_name, c_name = ('k' if material else '\\alpha'), ('\\rho c_p\\,' if material else '')
+    h = pb['h']
+    D(f'M^{{(e)}}_{{ij}} = \\int_0^{{h}} {c_name}N_i(s)\\,N_j(s)\\,ds,\\qquad K^{{(e)}}_{{ij}} = \\int_0^{{h}} {k_name}\\,N_i\'(s)\\,N_j\'(s)\\,ds,\\qquad x = x_e + s,\\quad x_e = (e-1)h,\\quad h = {data_tex(h)}')
+    local = [sp.expand(N.subs(s, s / h)) for N in space.ref_basis]
+    slopes = [sp.diff(N, s) for N in local]
+    D('\\begin{aligned} ' + ' \\\\ '.join(f"N_{{{i + 1}}}(s) &= {sp.latex(N)}, &\\quad N_{{{i + 1}}}'(s) &= {sp.latex(dN)}" for i, (N, dN) in enumerate(zip(local, slopes)))
+      + ' \\end{aligned}\\qquad \\text{(shape functions on the element, h inserted)}')
+    D(words('M and K are symmetric: only the entries with i ≤ j are integrated, the others follow from M_ij = M_ji.'.replace('M_ij = M_ji', 'Mij = Mji')))
+    groups = element_groups(space)
+    constant = [g for g in groups if g['item']['constant']]
+    variable = [g for g in groups if not g['item']['constant']]
+    D(words(f'Grouping rule: elements with identical k and ρc_p expressions of a constant value have identical matrices, because all elements have the same length. '
+            f'Every element with a coefficient that depends on x is treated separately. Here: {len(constant)} constant group(s), {len(variable)} variable element(s).'))
+    if constant:
+        first = constant[0]['item']
+        e = first['e'] + 1
+        D(words(f'Element(s) {member_label(constant[0]["members"])}: constant coefficients, exact integrals.'))
+        D((f'\\rho c_p = {data_tex(first["c"])},\\qquad k = {data_tex(first["k"])}' if material else f'\\alpha = {data_tex(first["k"])}'))
+        if symbolic:
+            D(words(f'Element {e}, every integral: substituted product, expanded integrand, antiderivative, value (exact rational arithmetic).'))
+            for name, factor, basis in (('M', first['c'], local), ('K', first['k'], slopes)):
+                for i in range(p + 1):
+                    for j in range(i, p + 1):
+                        step = base.integral(f'{name}^{{({e})}}_{{{i + 1}{j + 1}}}', [(1, [basis[i], factor, basis[j]])], h, True)
+                        D(base.format_integral(step))
+        else:
+            D(words('The symbolic time limit was exceeded: the integral steps are not written. The matrices below use the exact reference integrals.'))
+        listed = constant if len(constant) <= GROUP_LIMIT else constant[:3] + [constant[-1]]
+        if len(constant) > 1:
+            rows = ' \\\\ '.join(f'\\text{{{member_label(g["members"])}}} & {data_tex(g["item"]["c"])} & {data_tex(g["item"]["k"])} & {data_tex(g["item"]["c"] * h)} & {data_tex(g["item"]["k"] / h)}' for g in constant)
+            D(words('All constant groups. The integrands of every group are those written above with its own constant coefficient, so each matrix is a factor times a reference matrix:'))
+            head = 'c = \\rho c_p & k & c\\,h & k/h' if material else 'c & \\alpha & c\\,h & \\alpha/h'
+            D(f'\\begin{{array}}{{l|c|c|c|c}} \\text{{elements}} & {head} \\\\ \\hline {rows} \\end{{array}}')
+        D(f'\\hat M_{{ij}} = \\int_0^1 \\hat N_i\\hat N_j\\,d\\xi:\\ \\hat M = {tex_matrix(space.ref_M.tolist(), lx)},\\qquad \\hat K_{{ij}} = \\int_0^1 \\hat N_i\'\\hat N_j\'\\,d\\xi:\\ \\hat K = {tex_matrix(space.ref_K.tolist(), lx)}\\qquad (\\xi = s/h)')
+        for g in listed:
+            item = g['item']
+            number = item['e'] + 1
+            D(f'M^{{({number})}} = {data_tex(item["c"] * h)}\\,\\hat M = {mat(item["M"])}\\qquad \\text{{(elements {member_label(g["members"])})}}')
+            D(f'K^{{({number})}} = {data_tex(item["k"] / h)}\\,\\hat K = {mat(item["K"])}')
+        if len(constant) > len(listed):
+            D(words(f'Abbreviation: the matrices of {len(constant) - len(listed)} further constant groups are not printed; each is the factor in the table above times the same reference matrix.'))
+    if variable:
+        points = space.rule
+        D(words(f'Variable coefficients, {GAUSS_POINTS}-point Gauss quadrature (approximate values): these integrals are NOT evaluated symbolically. '
+                'On the reference element the rule is exact for polynomial integrands up to degree 31:'))
+        D(f'\\int_0^h f(x_e + s)\\,ds \\approx h \\sum_{{q=1}}^{{{GAUSS_POINTS}}} w_q\\,f(x_e + h\\,\\xi_q),\\qquad \\xi = s/h')
+        rows = ' \\\\ '.join(f'{q + 1} & {num(u)} & {num(w)}' for q, (u, w, _, _) in enumerate(points))
+        D(f'\\begin{{array}}{{c|c|c}} q & \\xi_q & w_q \\\\ \\hline {rows} \\end{{array}}\\qquad \\Big(\\sum_q w_q = 1\\Big)')
+        item = variable[0]['item']
+        e = item['e']
+        D(f'\\text{{element }} {e + 1}:\\qquad ' + (f'\\rho c_p(x) = {lx(item["c"])},\\qquad k(x) = {lx(item["k"])}' if material else f'\\alpha = {lx(item["k"])}'))
+        kf, cf = numeric(item['k'], 'k'), numeric(item['c'], 'ρc_p')
+        table, sum_m, sum_k = [], 0.0, 0.0
+        for q, (u, w, N, dN) in enumerate(points):
+            xv = (e + u) * space.h
+            term_m, term_k = space.h * w * cf(xv, 0.0) * N[0] * N[0], w * kf(xv, 0.0) * dN[0] * dN[0] / space.h
+            sum_m, sum_k = sum_m + term_m, sum_k + term_k
+            table.append(f'{q + 1} & {num(xv)} & {num(cf(xv, 0.0))} & {num(kf(xv, 0.0))} & {num(N[0])} & {num(dN[0] / space.h)} & {num(term_m)} & {num(term_k)}')
+        D(words('Worked entry (1,1): the other entries use the same points with their own shape function values.'))
+        D('\\begin{array}{c|c|c|c|c|c|c|c} q & x_q & \\rho c_p(x_q) & k(x_q) & N_1 & N_1\' & h\\,w_q\\,\\rho c_p N_1^2 & h\\,w_q\\,k\\,(N_1\')^2 \\\\ \\hline ' + ' \\\\ '.join(table) + ' \\end{array}')
+        D(f'M^{{({e + 1})}}_{{11}} \\approx \\sum_q = {num(sum_m)},\\qquad K^{{({e + 1})}}_{{11}} \\approx \\sum_q = {num(sum_k)}')
+        listed = variable if len(variable) <= VARIABLE_LIMIT else variable[:4] + [variable[-1]]
+        for g in listed:
+            item = g['item']
+            number = item['e'] + 1
+            D((f'\\rho c_p(x) = {lx(item["c"])},\\ k(x) = {lx(item["k"])}:' if material else f'\\alpha = {lx(item["k"])}:') + f'\\qquad M^{{({number})}} \\approx {mat(item["M"])}')
+            D(f'K^{{({number})}} \\approx {mat(item["K"])}')
+        if len(variable) > len(listed):
+            D(words(f'Abbreviation: the matrices of {len(variable) - len(listed)} further variable elements are not printed. They are computed with the same rule and enter the assembly below; the assembly checks in the Verification section cover them.'))
+
+
+def load_section(D, pb, space, run):
+    p, n = pb['p'], pb['n']
+    over = '' if pb['model'] == 'material' else '/(\\rho c_p)'
+    t0, t1 = run['system']['t0'], run['system']['t1']
+    D(words('The load vector has an element part from the source and end parts from the boundary data. It is evaluated at both time levels of a step, because the theta method uses both.'))
+    if not pb['sources']:
+        D(words('There is no heat source: every element source vector is zero.'))
+    else:
+        D(f'F^{{(e)}}_{{Q,i}}(t) = \\int_0^h N_i(s)\\,Q(x_e + s,\\,t){over}\\,ds \\approx h \\sum_{{q=1}}^{{{GAUSS_POINTS}}} w_q\\,N_i(\\xi_q)\\,Q(x_e + h\\xi_q,\\,t){over}')
+        if space.source_general:
+            D(words(f'Implementation: Q cannot be split into factors of x and t, so this {GAUSS_POINTS}-point quadrature is repeated at every time level.'))
+        else:
+            D(words(f'Implementation: Q is a sum of terms am(t) Sm(x). The {GAUSS_POINTS}-point quadrature of each Sm is done once and the vectors are multiplied by am(t) at every time level. These are quadrature values, not symbolic integrals.'))
+        e = 0
+        f = numeric(space.element_source[e], 'The heat source Q')
+        table, total = [], 0.0
+        for q, (u, w, N, _) in enumerate(space.rule):
+            xv = (e + u) * space.h
+            term = space.h * w * N[0] * f(xv, t1) * space.scale
+            total += term
+            table.append(f'{q + 1} & {num(xv)} & {num(w)} & {num(N[0])} & {num(f(xv, t1))} & {num(term)}')
+        D(f'\\text{{element 1:}}\\quad Q(x, t) = {lx(space.element_source[0])}')
+        D(words(f'Worked entry i = 1 at t = {t1:g}:'))
+        D(f'\\begin{{array}}{{c|c|c|c|c|c}} q & x_q & w_q & N_1(\\xi_q) & Q(x_q, t) & h\\,w_q\\,N_1 Q{over} \\\\ \\hline ' + ' \\\\ '.join(table) + ' \\end{array}')
+        D(f'F^{{(1)}}_{{Q,1}}(t = {num(t1)}) \\approx \\sum_q = {num(total)}')
+        groups = []
+        for e in range(n):
+            pair = (space.element_load(e, t0), space.element_load(e, t1))
+            key = tuple(float(f'{v:.12g}') for vector in pair for v in vector)
+            found = next((g for g in groups if g['key'] == key), None)
+            if found:
+                found['members'].append(e + 1)
+            else:
+                groups.append({'key': key, 'members': [e + 1], 'pair': pair})
+        listed = groups if len(groups) <= LOAD_ROWS else groups[:LOAD_ROWS - 3] + groups[-3:]
+        D(words(f'Element source vectors for all {n} element(s); elements whose two vectors agree to 12 digits share a row. Entries are listed as (F1, ..., F{p + 1}).'))
+        row = lambda v: '(' + ',\\ '.join(num(a) for a in v) + ')'
+        D(f'\\begin{{array}}{{l|l|l}} \\text{{elements}} & F^{{(e)}}_Q(t_n = {num(t0)}) & F^{{(e)}}_Q(t_{{n+1}} = {num(t1)}) \\\\ \\hline '
+          + ' \\\\ '.join(f'\\text{{{member_label(g["members"])}}} & {row(g["pair"][0])} & {row(g["pair"][1])}' for g in listed) + ' \\end{array}')
+        if len(groups) > len(listed):
+            D(words(f'Abbreviation: {len(groups) - len(listed)} further rows are not printed; those vectors are included in the global vector below.'))
+    D(words('Boundary contributions to the load vector (they act on one end node each):'))
+    for side in SIDES:
+        end = space.ends[side]
+        node = end['node'] + 1
+        if end['type'] == 'convection':
+            D(f'F_{{{node}}} \\mathrel{{+}}= h\\,T_\\infty(t){over}:\\qquad {num(space.boundary_load(side, t0))}\\ (t_n),\\quad {num(space.boundary_load(side, t1))}\\ (t_{{n+1}}),\\qquad H_{{{node}{node}}} = {num(space.H[end["node"]][end["node"]])}')
+        elif end['type'] == 'flux':
+            D(f'F_{{{node}}} \\mathrel{{+}}= q(t){over}:\\qquad {num(space.boundary_load(side, t0))}\\ (t_n),\\quad {num(space.boundary_load(side, t1))}\\ (t_{{n+1}})')
+        elif end['type'] == 'insulated':
+            D(f'\\text{{node }} {node}:\\ \\text{{insulated end, no boundary load}}')
+        else:
+            D(f'\\text{{node }} {node}:\\ \\text{{prescribed temperature: no boundary load; the node equation is replaced (see the boundary condition treatment)}}')
+
+
+def assembly_section(D, pb, space, run):
+    p, n, count = pb['p'], pb['n'], space.count
+    t0, t1 = run['system']['t0'], run['system']['t1']
+    D('\\mathbf{M} = \\mathsf{A}_{e}\\,M^{(e)},\\quad \\mathbf{K} = \\mathsf{A}_{e}\\,K^{(e)},\\quad \\mathbf{F}_Q = \\mathsf{A}_{e}\\,F_Q^{(e)}\\qquad \\text{(entries of shared nodes are added)}')
+    D(f'\\text{{local node }} a = 1..{p + 1} \\text{{ of element }} e \\to \\text{{global node }} (e-1)\\,{p} + a,\\qquad \\mathbf{{M}}, \\mathbf{{K}}, \\mathbf{{H}} \\in \\mathbb{{R}}^{{{count}\\times{count}}},\\quad \\mathbf{{F}} \\in \\mathbb{{R}}^{{{count}}}')
+    shown = list(range(n)) if n <= 12 else [0, 1, 2, None, n - 1]
+    comma = ',\\ '
+    rows = ' \\\\ '.join('\\dots & \\dots' if e is None else f'{e + 1} & ({comma.join(str(e * p + a + 1) for a in range(p + 1))})' for e in shown)
+    D(f'\\begin{{array}}{{c|c}} e & \\text{{global nodes of local nodes }} 1..{p + 1} \\\\ \\hline {rows} \\end{{array}}')
+    if n > 1:
+        shared, first, second = p + 1, space.elements[0], space.elements[1]
+        for key, label in (('M', 'M'), ('K', 'K')):
+            D(f'{label}_{{{shared},{shared}}} = {label}^{{(1)}}_{{{p + 1}{p + 1}}} + {label}^{{(2)}}_{{11}} = {num(first[key][p][p])} + {num(second[key][0][0])} = {num(first[key][p][p] + second[key][0][0])}\\qquad \\text{{(node shared by elements 1 and 2)}}')
+        if pb['sources']:
+            a, b = space.element_load(0, t1)[p], space.element_load(1, t1)[0]
+            D(f'F_{{Q,{shared}}}(t_{{n+1}}) = F^{{(1)}}_{{Q,{p + 1}}} + F^{{(2)}}_{{Q,1}} = {num(a)} + {num(b)} = {num(a + b)}')
+    D(f'\\mathbf{{M}} = {mat(space.M)}')
+    D(f'\\mathbf{{K}} = {mat(space.K)}')
+    if any(any(row) for row in space.H):
+        D(f'\\mathbf{{H}} = {mat(space.H)}\\qquad \\text{{(non-zero only at convective end nodes)}}')
+    D(f'\\mathbf{{F}}(t_n = {num(t0)}) = {col(run["system"]["F0"])},\\qquad \\mathbf{{F}}(t_{{n+1}} = {num(t1)}) = {col(run["system"]["F1"])}\\qquad (\\mathbf{{F}} = \\mathbf{{F}}_Q + \\text{{boundary loads}})')
+    if count > base.MATRIX_CAP:
+        D(words(f'Large matrices ({count} × {count}) are abbreviated: first four and last two rows and columns. They are banded (an entry is zero when the two node numbers differ by more than {p}).'))
+    if space.fixed:
+        free = f'{space.free[0] + 1}, \\dots, {space.free[-1] + 1}' if len(space.free) > 8 else ', '.join(str(i + 1) for i in space.free)
+        blank = '\\ '
+        D(f'\\text{{prescribed nodes }} d = \\{{{", ".join(str(i + 1) for i in space.fixed)}\\}},\\qquad \\text{{free nodes }} f = \\{{{free if space.free else blank}\\}}')
+        D(words('Prescribed temperatures are eliminated: their node equations are removed and their known values are moved to the right-hand side (shown for the selected step below).'))
+    else:
+        D(words('No temperature is prescribed: all node equations are solved.'))
+
+
+def time_section(D, pb):
+    D('\\mathbf{M}\\,\\dot{\\mathbf{T}} + \\mathbf{G}\\,\\mathbf{T} = \\mathbf{F}(t),\\qquad \\mathbf{G} = \\mathbf{K} + \\mathbf{H}')
+    D('\\dot{\\mathbf{T}} \\approx \\frac{\\mathbf{T}^{n+1} - \\mathbf{T}^{n}}{\\Delta t},\\qquad (\\cdot)_\\theta = \\theta\\,(\\cdot)^{n+1} + (1-\\theta)\\,(\\cdot)^{n}')
+    D('\\mathbf{M}\\,\\frac{\\mathbf{T}^{n+1} - \\mathbf{T}^{n}}{\\Delta t} + \\mathbf{G}\\,\\big(\\theta\\,\\mathbf{T}^{n+1} + (1-\\theta)\\,\\mathbf{T}^{n}\\big) = \\theta\\,\\mathbf{F}^{n+1} + (1-\\theta)\\,\\mathbf{F}^{n}')
+    D('\\text{multiply by } \\Delta t \\text{ and move the known level to the right:}')
+    D(f't_n = n\\,\\Delta t,\\qquad \\Delta t = {data_tex(pb["dt"])},\\qquad {pb["steps"]}\\ \\text{{steps}}')
+
+
+def step_section(D, pb, space, run):
+    chosen, steps = pb['step'], pb['steps']
+    system = run['system']
+    which = 'the first step' if chosen == 0 else ('the last step' if chosen == steps - 1 else 'an intermediate step')
+    if steps == 1:
+        which = 'the only step of the run'
+    D(words(f'Shown: step n = {chosen} of n = 0, ..., {steps - 1}, which is {which}. The step is selected on the page. With a constant time step and time-independent coefficients the left-hand matrix is the same in every step; the right-hand side changes with Tⁿ and the data, so the numbers below belong to this step only.'.replace('Tⁿ', 'the old temperatures')))
+    D(f't_n = {num(system["t0"])} \;\\to\; t_{{n+1}} = {num(system["t1"])},\\qquad \\mathbf{{T}}^{{n}} = {col(system["previous"])}')
+    D(f'\\mathbf{{M}} + \\theta\\Delta t\\,\\mathbf{{G}} = {mat(system["lhs"])}')
+    D(f'\\big[\\mathbf{{M}} - (1-\\theta)\\Delta t\\,\\mathbf{{G}}\\big]\\mathbf{{T}}^{{n}} = {col(system["carried"])},\\qquad \\Delta t\\,\\mathbf{{F}}_\\theta = {col(system["load"])}')
+    D(f'\\mathbf{{r}} = \\big[\\mathbf{{M}} - (1-\\theta)\\Delta t\\,\\mathbf{{G}}\\big]\\mathbf{{T}}^{{n}} + \\Delta t\\,\\mathbf{{F}}_\\theta = {col(system["full"])}')
+    if space.fixed:
+        D(',\\qquad '.join(f'T_{{{node + 1}}}^{{n+1}} = g(t_{{n+1}}) = {num(value)}' for node, value in system['values']))
+        D(words('The solved system is written as A T = b: A is the left-hand matrix above with the prescribed rows replaced.'))
+        D(f'\\text{{system with the prescribed rows replaced:}}\\quad \\mathbf{{A}} = {mat(system["A"])},\\qquad \\mathbf{{b}} = {col(system["b"])}')
+        if space.free:
+            D('\\big(\\mathbf{M} + \\theta\\Delta t\\,\\mathbf{G}\\big)_{ff}\\,\\mathbf{T}_f^{n+1} = \\mathbf{r}_f - \\big(\\mathbf{M} + \\theta\\Delta t\\,\\mathbf{G}\\big)_{fd}\\,\\mathbf{g}^{n+1}')
+            D(f'\\text{{reduced system (unknown nodes):}}\\quad {mat(system["free_lhs"])}\\,\\mathbf{{T}}_f^{{n+1}} = {col(system["free_rhs"])}')
+    else:
+        D(words('No row is replaced: the solved system A T = b has the left-hand matrix above and b = r.'))
+        D(f'\\mathbf{{A}} = {mat(system["A"])},\\qquad \\mathbf{{b}} = {col(system["b"])}\\qquad \\text{{(no prescribed rows)}}')
+    D(words('Solution: banded Cholesky factorization of the symmetric positive definite matrix of the unknown nodes (computed once), then one forward and one back substitution per step.'))
+    D(f'\\mathbf{{T}}^{{n+1}} = {col(system["next"])},\\qquad \\frac{{\\max|\\mathbf{{A}}\\mathbf{{T}}^{{n+1}} - \\mathbf{{b}}|}}{{\\text{{scale}}}} = {sci(system["residual"])}')
+
+
+def element_polynomials(D, pb, space, run):
+    """Parça parça yaklaşık çözüm: her elemanda T_h(x_e + s) = Σ N_a T_a, ξ = s/h cinsinden katsayılarla."""
+    p, n = pb['p'], pb['n']
+    shown = list(range(n)) if n <= 8 else [0, 1, None, n - 1]
+    lines = []
+    for e in shown:
+        if e is None:
+            lines.append('\\dots')
+            continue
+        local = [run['final'][e * p + a] for a in range(p + 1)]
+        coefficients = [sum(float(sp.Poly(space.ref_basis[a], s).coeff_monomial(s ** m)) * local[a] for a in range(p + 1)) for m in range(p + 1)]
+        text = num(coefficients[0])
+        for m in range(1, p + 1):
+            value = coefficients[m]
+            if abs(value) < 1e-12 * max(1.0, max(abs(v) for v in local)):
+                continue
+            text += (' - ' if value < 0 else ' + ') + num(abs(value)) + '\\,\\xi' + (f'^{{{m}}}' if m > 1 else '')
+        lines.append(f'T_h^{{({e + 1})}} &\\approx {text}')
+    D('x = x_e + h\\,\\xi,\\quad 0 \\le \\xi \\le 1\\qquad \\text{(finite element solution at } t_{end} \\text{, element by element; coefficients rounded)}')
+    D('\\begin{aligned} ' + ' \\\\ '.join(line if '&' in line else f'&{line}' for line in lines) + ' \\end{aligned}')
+
+
+# ---------- 6b. KÂĞIT: HATA, YAKINSAMA, DOĞRULAMA, UYARILAR ----------
+def error_section(D, pb, space, run, exact):
+    if exact is None:
+        D(words('No exact solution was given. The accuracy of the numbers above is NOT assessed in this sheet. The Error stage of the page estimates the error against refined numerical references (estimates, not bounds).'))
+        return
+    if exact['status'] not in ('verified_symbolic', 'verified_numeric'):
+        D(f'\\text{{candidate }} {lx(exact["u"])}')
+        D(words(f'The given expression is not used: {exact["reason"]}. No error is computed from it.'))
+        return
+    level = 'verified symbolically' if exact['status'] == 'verified_symbolic' else 'verified numerically at sample points with 30 digits (not a proof)'
+    D(f'T(x, t) = {lx(exact["u"])}')
+    D(words(f'Given exact solution: equation, initial and both boundary conditions {level}. The errors below are errors of this one computation (space and time together) against that expression.'))
+    D('e = T_h - T:\\qquad \\max_j |T_j - T(x_j)|\\ \\text{(nodes only)},\\quad \\max_x |e|\\ \\text{(sampled)},\\quad \\|e\\|_{L^2} = \\Big(\\int_0^L e^2 dx\\Big)^{1/2},\\quad |e|_{H^1} = \\Big(\\int_0^L (\\partial_x e)^2 dx\\Big)^{1/2}')
+    final, chosen = exact['errors'], exact['errors_step']
+
+    def relative(key):
+        size = final['norms'][key]
+        return num(final[key] / size) if size > 1e-12 else '\\text{undefined}'
+    names = (('nodal', '\\max_j |T_j - T(x_j)|'), ('max', '\\max_x |e|'), ('l2', '\\|e\\|_{L^2}'), ('h1', '|e|_{H^1}'))
+    rows = ' \\\\ '.join(f'{label} & {sci(chosen[key])} & {sci(final[key])} & {relative(key)}' for key, label in names)
+    D(f'\\begin{{array}}{{l|c|c|c}} \\text{{measure}} & t_{{n+1}} = {num(run["system"]["t1"])} & t_{{end}} = {data_tex(pb["t_end"])} & \\text{{relative at }} t_{{end}} \\\\ \\hline {rows} \\end{{array}}')
+    D(f'\\max_j |T_j - T(x_j, t_{{end}})| = {num(final["nodal"])},\\qquad \\|T_h - T\\|_{{L^2}}(t_{{end}}) = {num(final["l2"])},\\qquad |T_h - T|_{{H^1}}(t_{{end}}) = {num(final["h1"])},\\qquad \\max_x |T_h - T| \\approx {num(final["max"])}')
+    D(words(f'Relative values are divided by the same measure of the exact solution at the final time. The maximum is taken over {SAMPLES_PER_ELEMENT + 1} points per element (largest at x = {final["max_at"]:.6g}): it is a LOWER estimate of the true maximum. L2 and H1 use {GAUSS_POINTS}-point Gauss quadrature per element; H1 is the seminorm, not the full norm. A small nodal error does not describe the error between nodes.'))
+    rows = ' \\\\ '.join(f'{num(xv)} & {num(value)} & {num(mine)} & {sci(mine - value)}' for xv, value, mine in final['points'])
+    D(f'\\begin{{array}}{{c|c|c|c}} x & T(x, t_{{end}}) & T_h(x, t_{{end}}) & T_h - T \\\\ \\hline {rows} \\end{{array}}\\qquad \\text{{(pointwise)}}')
+
+
+FLAGS = {'ok': '', 'reference': '^{*}', 'rounding': '^{r}'}
+NORM_LABEL = {'l2': 'L^2', 'h1': 'H^1', 'max': '\\max'}
+
+
+def flagged(errors, status, key):
+    # Üs iki kez yazılamaz (10^{-6}^{*}): değer gruplanır, işaret grubun üssü olur.
+    return '{' + sci(errors[key]) + '}' + (FLAGS[status[key]] if status else '')
+
+
+def convergence_section(D, pb, analysis, note):
+    if analysis is None:
+        D(words(f'Not included: {note}. The sheet does not run convergence studies itself.'))
+        return
+    D(words('Source of these numbers: the error analysis of the page for this same run, passed to the sheet. They are computed by the BROWSER solver and are NOT recomputed by this Python sheet.'))
+    if analysis['kind'] == 'exact':
+        D(words('Reference: the exact solution entered on the page, accepted by the page checks.'))
+    else:
+        reference = analysis['reference']
+        D(words('Reference: refined numerical solutions of the same solver. All values are ESTIMATES, not true errors; a mistake shared by the solver and its reference cannot be seen.'
+                + (f' Spatial reference: n = {reference["n"]}, P{reference["p"]}, {reference["steps"]} Crank-Nicolson steps.' if reference else '')))
+    D('^{*}\\ \\text{estimated reference uncertainty above 2 per cent of the value};\\quad ^{r}\\ \\text{rounding level};\\quad \\text{--- not available (a rate needs two accepted values)}')
+    run = analysis['run']
+    rows = []
+    for key in NORMS_ORDER:
+        cells = []
+        for part in ('total', 'time', 'space'):
+            block = run[part]
+            cells.append('\\text{---}' if block is None else flagged(block['errors'], block['status'], key))
+        rows.append(f'{NORM_LABEL[key]} & ' + ' & '.join(cells))
+    D('\\begin{array}{c|c|c|c} \\text{this run, } t_{end} & \\text{total} & \\text{time part} & \\text{space part} \\\\ \\hline ' + ' \\\\ '.join(rows) + ' \\end{array}')
+    D(words('Time part: difference from the same mesh advanced with a much finer Crank-Nicolson time step, so the spatial error cancels. Space part: what remains with that fine time stepping. The norms of the parts do not add up to the total.'))
+
+    def rate(value):
+        return '\\text{---}' if value is None else f'{value:.2f}'
+    for name, title, symbol in (('space', 'Spatial convergence (h refinement): time is advanced with a fine Crank-Nicolson step on every mesh, so the values measure the SPATIAL error.', 'n'),
+                                ('time', 'Temporal convergence (time step refinement): same mesh, difference from a much finer Crank-Nicolson run on that mesh, so the values measure the TIME error only.', '\\Delta t')):
+        study = analysis[name]
+        if study is None:
+            D(words(('Spatial' if name == 'space' else 'Temporal') + ' study: not available for this problem (the page states why).'))
+            continue
+        D(words(title))
+        if name == 'space':
+            D(words(f'Time steps used on every mesh: {study["reference_steps"]}. The remaining time error is estimated on the finest mesh only.'))
+        else:
+            D(words(f'Reference: {study["reference_steps"]} Crank-Nicolson steps on the same mesh.'))
+        rows = []
+        for index, point in enumerate(study['points']):
+            first = str(point['count']) if name == 'space' else num(point['size'])
+            second = num(point['size']) if name == 'space' else str(point['count'])
+            if point['unstable']:
+                rows.append(f'{first} & {second} & \\text{{unstable}} & & & & & ')
+                continue
+            cells = []
+            for key in NORMS_ORDER:
+                cells.append(flagged(point['errors'], point['status'], key))
+                cells.append('' if index == 0 else rate(study['rates'][key][index - 1] if index - 1 < len(study['rates'][key]) else None))
+            rows.append(f'{first} & {second} & ' + ' & '.join(cells))
+        heads = ('n & h' if name == 'space' else '\\Delta t & \\text{steps}')
+        D(f'\\begin{{array}}{{c|c|c|c|c|c|c|c}} {heads} & \\|e\\|_{{L^2}} & r & |e|_{{H^1}} & r & \\max |e| & r \\\\ \\hline ' + ' \\\\ '.join(rows) + ' \\end{array}\\qquad r = \\frac{\\log(e_1/e_2)}{\\log(s_1/s_2)}')
+        if study['applicable']:
+            D(f'\\text{{theoretical order (smooth solution): }} L^2\\ {study["theory"]["l2"]:g},\\quad H^1\\ {study["theory"]["h1"]:g},\\quad \\max\\ {study["theory"]["max"]:g}')
+            D(words('The theory assumes a smooth solution up to t = 0; only the agreement of initial and boundary data at the ends is checked. Compare the observed rates with it; they are measurements, not a guarantee.'))
+        else:
+            D(words('No theoretical order is claimed: the initial and boundary data disagree.'))
+        if name == 'time' and analysis['kind'] == 'exact' and any(point['total'] for point in study['points']):
+            rows = ' \\\\ '.join(f'{num(point["size"])} & {sci(point["total"]["l2"])} & {sci(point["total"]["h1"])} & {sci(point["total"]["max"])}' for point in study['points'] if point['total'])
+            D(words('Total error against the exact solution for the same time steps: it approaches the spatial error of this mesh and then stops decreasing. Do not read an order from it.'))
+            D(f'\\begin{{array}}{{c|c|c|c}} \\Delta t & \\|e\\|_{{L^2}} & |e|_{{H^1}} & \\max |e| \\\\ \\hline {rows} \\end{{array}}')
+
+
+NORMS_ORDER = ('l2', 'h1', 'max')
+
+
+def verification_section(D, items):
+    D(words('Each check states what it compares, its criterion, the result, and what it does and does not show. The class says how independent it is of the computation: "independent evaluation" compares with continuous integrals of the entered data (same weak form); "continuous reference" uses a conservation law or a verified exact solution; "solver consistency" and "algebraic identity" reuse the assembled matrices; "cross-check" is a second implementation of the same formulas. There is no overall score. Thresholds are acceptance criteria, not error bounds.'))
+    rows = ' \\\\ '.join(f'\\text{{{item["id"]}}} & {words(item["name"], 60)} & \\text{{{item["status"]}}}' for item in items)
+    D(f'\\begin{{array}}{{l|l|l}} \\text{{check}} & \\text{{what}} & \\text{{status}} \\\\ \\hline {rows} \\end{{array}}')
+    for item in items:
+        title = f'{item["id"]} [{item["status"]}] {item["name"]} (class: {item["class"]})'
+        if item['status'] == 'NOT APPLICABLE':
+            D(record(title, [f'Not applicable: {item["result"]}.']))
+        else:
+            D(record(title, [f'Criterion: {item["criterion"]}.', f'Result: {item["result"]}.', f'Shows: {item["shows"]}.', f'Does not show: {item["not_shows"]}.']))
+
+
+def warning_section(D, warnings):
+    if not warnings:
+        D(words('None of the conditions checked by this sheet occurred. This is not a statement that the result is correct or accurate.'))
+        return
+    for index, item in enumerate(warnings, 1):
+        D(record(f'{index}. {item["severity"]}: {item["condition"]}',
+                 [f'Meaning: {item["meaning"]}', f'Possible impact: {item["impact"]}', f'Limitation: {item["limitation"]}']))
+
+
+def trace_section(D, rows, pb):
+    D(words('Every input used by this sheet: the text received from the page, the internal value, its meaning and unit. The program performs NO unit conversion and NO unit check: units are listed for the SI system and any consistent system may be used.'))
+    shown, long = [], []
+    for field, raw, value, meaning, unit, how in rows:
+        mark = {'number': '\\text{same number}', 'two parsers': '\\text{two parsers agree}', 'not compared': '\\text{not compared}', False: '\\text{DISAGREE}'}[how]
+        internal = data_tex(value) if how == 'number' else lx(value)
+        name = f'\\text{{{field.replace("c_p", "cₚ")}}}'
+        if len(raw) > TRACE_RAW or len(internal) > TRACE_TEX:
+            shown.append(f'{name} & \\text{{see below}} & \\text{{see below}} & {mark}')
+            long.append((name, raw, internal))
+        else:
+            shown.append(f'{name} & {base.raw_tex(raw)} & {internal} & {mark}')
+    D('\\begin{array}{l|l|l|l} \\text{field} & \\text{received text} & \\text{internal value} & \\text{equivalence} \\\\ \\hline ' + ' \\\\ '.join(shown) + ' \\end{array}')
+    # Uzun ifadeler tabloyu okunmayacak kadar küçültürdü: karakteri değiştirilmeden satırlara bölünüp ayrı yazılır.
+    for name, raw, internal in long:
+        pieces = [raw[i:i + 70] for i in range(0, len(raw), 70)]
+        D('\\begin{aligned} &' + name + '\\text{, received text:} \\\\ ' + ' \\\\ '.join(f'&\\quad {base.raw_tex(piece)}' for piece in pieces) + ' \\end{aligned}')
+        D(f'{name}\\text{{, internal value: }}\\ {internal}')
+    seen = []
+    for field, _, _, meaning, unit, _ in rows:
+        entry = (field.split(',')[0].split(' ')[0] if field.startswith(('interface', 'alpha', 'Q,', 'k,', 'rho,', 'cp,')) else field, meaning, unit)
+        if entry not in seen:
+            seen.append(entry)
+    D('\\begin{array}{l|l|l} \\text{field} & \\text{meaning} & \\text{SI unit} \\\\ \\hline '
+      + ' \\\\ '.join(f'\\text{{{a.replace("c_p", "cₚ")}}} & \\text{{{b.replace("c_p", "cₚ").replace("_", " ")}}} & \\text{{{c}}}' for a, b, c in seen) + ' \\end{array}')
+    D(words('Transformations: numbers are read as double precision values and stored as exact fractions of their shortest decimal form. Expressions are parsed by a whitelist parser (decimals become exact fractions, ^ is a power, adjacent factors multiply) and compared with SymPy\'s own grammar at sample points. Layer thicknesses are converted to interface positions by the page before sending; the thicknesses themselves are not received by this sheet.'.replace('^', 'the caret')))
+    D(words('Model: materials form with k, ρ, c_p.' if pb['model'] == 'material' else 'Model: diffusivity form; M uses the factor 1, K uses α, and physical Q, q and h are divided by ρc_p.'))
+
+
+def build_sheet(pb, space, run, exact, lambda_max, report):
+    """report: {trace, items, warnings, analysis, analysis_note, symbolic}. Bu işlev yalnız biçimler; hata, doğrulama
+    ve uyarı verisi dışarıda hesaplanıp verilir (eleman ve nokta tabloları aynı Space nesnesinden yazılır)."""
     blocks = []
     add = blocks.append
     D = lambda body: add(f'$${body}$$')
@@ -656,6 +1109,9 @@ def build_sheet(pb, space, run, exact, lambda_max):
     D(words('Heat is stored in the material, moves along the rod by conduction, '
             + ('is generated or removed inside the rod by the source Q, ' if sources else 'there is no internal heat source, ')
             + 'and crosses the two ends according to the boundary conditions.'))
+
+    section('Input data and traceability')
+    trace_section(D, report['trace'], pb)
 
     section('Governing equation')
     if material:
@@ -692,6 +1148,9 @@ def build_sheet(pb, space, run, exact, lambda_max):
     if material:
         rows = ' \\\\ '.join(f'{{[}}{data_tex(layer["from"])},\\ {data_tex(layer["to"])}{{]}} & {lx(layer["k"])} & {lx(layer["rho"])} & {lx(layer["cp"])}' for layer in pb['layers'])
         D(f'\\begin{{array}}{{c|c|c|c}} \\text{{layer}} & k(x) & \\rho(x) & c_p(x) \\\\ \\hline {rows} \\end{{array}}')
+        for i, layer in enumerate(pb['layers']):
+            if not (layer['k'].free_symbols or layer['rho'].free_symbols or layer['cp'].free_symbols):
+                D(f'\\text{{layer }} {i + 1}:\\quad \\alpha = \\frac{{k}}{{\\rho c_p}} \\approx {num(layer["k"] / (layer["rho"] * layer["cp"]))}\\qquad \\text{{(thermal diffusivity, derived; the computation uses k and }}\\rho c_p\\text{{)}}')
         if len(pb['layers']) > 1:
             D(words('Interfaces lie on element ends, so each element integrates a single material. At an interface T is continuous (shared node) and the weak form imposes continuity of the heat flux k ∂T/∂x naturally; the computed flux of the finite element solution is continuous only in the limit of mesh refinement (it is exactly continuous in special cases).'))
     else:
@@ -735,79 +1194,27 @@ def build_sheet(pb, space, run, exact, lambda_max):
     for block in base.format_shape(base.shape_function_construction(p, H, N_engine)):
         D(block)
 
-    section('Element matrices')
-    D(f'M^{{(e)}}_{{ij}} = \\int_0^{{h}} {c_name}N_i(s)\\,N_j(s)\\,ds,\\qquad K^{{(e)}}_{{ij}} = \\int_0^{{h}} {k_name}\\,N_i\'(s)\\,N_j\'(s)\\,ds,\\qquad x = x_e + s')
-    groups = []
-    for item in space.elements:
-        key = (item['k'], item['c']) if item['constant'] else ('variable', item['e'])
-        found = next((g for g in groups if g['key'] == key), None)
-        if found:
-            found['members'].append(item['e'] + 1)
-        else:
-            groups.append({'key': key, 'item': item, 'members': [item['e'] + 1]})
-    shown = groups if len(groups) <= 6 else groups[:3] + [groups[-1]]
-    for group in shown:
-        item = group['item']
-        members = group['members']
-        label = ', '.join(map(str, members)) if len(members) <= 8 else f'{members[0]}, {members[1]}, …, {members[-1]} ({len(members)} elements)'
-        e = item['e'] + 1
-        if item['constant']:
-            D(words(f'Element(s) {label}: constant coefficients, exact integrals.'))
-            value = item['k']
-            if material:
-                D(f'\\rho c_p = {data_tex(item["c"])},\\qquad k = {data_tex(value)}')
-            else:
-                D(f'\\alpha = {data_tex(value)}')
-            mass_factor = item['c'] * pb['h']
-            stiffness_factor = value / pb['h']
-            D(f'M^{{({e})}} = {data_tex(mass_factor)}\\,{tex_matrix(space.ref_M.tolist(), lx)} = {mat(item["M"])}')
-            D(f'K^{{({e})}} = {data_tex(stiffness_factor)}\\,{tex_matrix(space.ref_K.tolist(), lx)} = {mat(item["K"])}')
-        else:
-            D(words(f'Element {e}: variable coefficients, {GAUSS_POINTS}-point Gauss quadrature (approximate values).'))
-            D(f'\\rho c_p(x) = {lx(item["c"])},\\qquad k(x) = {lx(item["k"])}' if material else f'\\alpha = {lx(item["k"])}')
-            D(f'M^{{({e})}} \\approx {mat(item["M"])}')
-            D(f'K^{{({e})}} \\approx {mat(item["K"])}')
-    if len(groups) > len(shown):
-        D(words(f'{len(groups) - len(shown)} further element matrices have the same form and enter the assembly below.'))
-    t0, t1 = run['system']['t0'], run['system']['t1']
-    if sources:
-        element = 0
-        f1 = [0.0] * (p + 1)
-        Q = space.element_source[element]
-        qf = numeric(Q, 'The heat source Q')
-        for u, w, N, _ in space.rule:
-            value = qf((element + u) * space.h, t1) * w * space.h * space.scale
-            for a in range(p + 1):
-                f1[a] += N[a] * value
-        D(f'F^{{(1)}}_{{Q,i}}(t) = \\int_0^h N_i(s)\\,Q(s, t){over}\\,ds,\\qquad F^{{(1)}}_{{Q}}(t = {num(t1)}) \\approx {col(f1)}\\qquad \\text{{(element 1; the others in the same way)}}')
+    section('Element integrals and matrices')
+    element_section(D, pb, space, report['symbolic'])
+
+    section('Element load vectors')
+    load_section(D, pb, space, run)
 
     section('Global assembly')
-    D('\\mathbf{M} = \\mathsf{A}_{e}\\,M^{(e)},\\quad \\mathbf{K} = \\mathsf{A}_{e}\\,K^{(e)}\\qquad \\text{(entries of shared nodes are added)}')
-    D(f'\\mathbf{{M}} = {mat(space.M)}')
-    D(f'\\mathbf{{K}} = {mat(space.K)}')
-    if any(any(row) for row in space.H):
-        D(f'\\mathbf{{H}} = {mat(space.H)}')
-    D(f'\\mathbf{{F}}(t_n = {num(t0)}) = {col(run["system"]["F0"])},\\qquad \\mathbf{{F}}(t_{{n+1}} = {num(t1)}) = {col(run["system"]["F1"])}')
-    if count > base.MATRIX_CAP:
-        D(words(f'Large matrices ({count} × {count}) are abbreviated: first four and last two rows and columns.'))
+    assembly_section(D, pb, space, run)
 
     section('Time discretization')
-    D('\\dot{\\mathbf{T}} \\approx \\frac{\\mathbf{T}^{n+1} - \\mathbf{T}^{n}}{\\Delta t},\\qquad (\\cdot)_\\theta = \\theta\\,(\\cdot)^{n+1} + (1-\\theta)\\,(\\cdot)^{n}')
-    D(f't_n = n\\,\\Delta t,\\qquad \\Delta t = {data_tex(pb["dt"])},\\qquad {steps}\\ \\text{{steps}}')
+    time_section(D, pb)
 
     section('θ-method')
     D('\\big[\\mathbf{M} + \\theta\\Delta t\\,(\\mathbf{K}+\\mathbf{H})\\big]\\mathbf{T}^{n+1} = \\big[\\mathbf{M} - (1-\\theta)\\Delta t\\,(\\mathbf{K}+\\mathbf{H})\\big]\\mathbf{T}^{n} + \\Delta t\\,\\big[\\theta\\,\\mathbf{F}^{n+1} + (1-\\theta)\\,\\mathbf{F}^{n}\\big]')
     scheme = {1.0: 'backward (implicit) Euler, first order in time', 0.5: 'Crank–Nicolson, second order in time for smooth data', 0.0: 'forward Euler, first order, conditionally stable; the consistent M is still solved at every step'}
     D(f'\\theta = {data_tex(pb["theta"])}\\qquad ' + words(scheme.get(theta, 'first order in time') + '.'))
+    D(words('The general rule: theta = 1 is backward Euler, theta = 1/2 is Crank–Nicolson, theta = 0 is the explicit (forward Euler) scheme. For theta at least 1/2 the method is linearly stable for every time step; below 1/2 it is stable only up to the limit 2 / ((1 − 2θ) λmax). Only theta = 1/2 is second order. Large time steps with theta below 1 can give values that oscillate in time although the scheme is stable.'))
     D('\\text{prescribed temperatures: the row of node } b \\text{ is replaced by } T_b^{n+1} = g(t_{n+1})')
 
-    system = run['system']
     section(f'Linear system of the step n = {chosen}')
-    D(f't_n = {num(t0)} \\;\\to\\; t_{{n+1}} = {num(t1)},\\qquad \\mathbf{{T}}^{{n}} = {col(system["previous"])}')
-    D(f'\\mathbf{{A}} = {mat(system["A"])},\\qquad \\mathbf{{b}} = {col(system["b"])}')
-    if space.fixed and 0 < len(space.free) <= base.MATRIX_CAP:
-        D(f'\\text{{reduced system (unknown nodes {", ".join(str(i + 1) for i in space.free)}):}}\\quad {mat(system["free_lhs"])}\\,\\mathbf{{T}}_f^{{n+1}} = {col(system["free_rhs"])}')
-    D(f'\\mathbf{{T}}^{{n+1}} = {col(system["next"])},\\qquad \\frac{{\\max|\\mathbf{{A}}\\mathbf{{T}}^{{n+1}} - \\mathbf{{b}}|}}{{\\text{{scale}}}} = {sci(system["residual"])}')
+    step_section(D, pb, space, run)
 
     section('Parameters')
     rows = [('L', data_tex(pb['L'])), ('n', str(n)), ('p', str(p)), ('h', data_tex(pb['h'])), ('\\text{nodes}', str(count)), ('\\text{free nodes}', str(len(space.free))),
@@ -828,6 +1235,8 @@ def build_sheet(pb, space, run, exact, lambda_max):
     D(',\\quad '.join(f'T_h({data_tex(v)}, t_{{end}}) = {num(space.value(run["final"], float(v)))}' for v in samples[:3]))
     D(',\\quad '.join(f'T_h({data_tex(v)}, t_{{end}}) = {num(space.value(run["final"], float(v)))}' for v in samples[3:]))
 
+    element_polynomials(D, pb, space, run)
+
     section('Heat balance and numerical checks')
     totals = run['totals']
     energy_name = '\\int_0^L \\rho c_p T_h\\,dx' if material else '\\int_0^L T_h\\,dx'
@@ -843,18 +1252,17 @@ def build_sheet(pb, space, run, exact, lambda_max):
         D(f'\\lambda_{{max}}\\big((\\mathbf{{K}}+\\mathbf{{H}})v = \\lambda\\mathbf{{M}}v\\big) \\approx {num(lambda_max)},\\qquad ' +
           (f'\\Delta t_{{cr}} = \\frac{{2}}{{(1-2\\theta)\\lambda_{{max}}}} \\approx {num(limit)}' if limit else '\\text{linearly stable for every } \\Delta t\\ (\\theta \\ge 1/2)'))
 
-    section('Error and verification information')
-    if exact is None:
-        D(words('No exact solution was given. The accuracy of the numbers above is NOT assessed in this sheet. The Error stage of the page estimates the error against refined numerical references (estimates, not bounds).'))
-    elif exact['status'] in ('verified_symbolic', 'verified_numeric'):
-        level = 'verified symbolically' if exact['status'] == 'verified_symbolic' else 'verified numerically at sample points with 30 digits (not a proof)'
-        D(f'T(x, t) = {lx(exact["u"])}')
-        D(words(f'Given exact solution: equation, initial and both boundary conditions {level}.'))
-        D(f'\\max_j |T_j - T(x_j, t_{{end}})| = {num(exact["errors"]["nodal"])},\\qquad \\|T_h - T\\|_{{L^2}}(t_{{end}}) = {num(exact["errors"]["l2"])}')
-        D(words('These are errors of this one computation (space and time together). Convergence orders are studied in the Error stage.'))
-    else:
-        D(f'\\text{{candidate }} {lx(exact["u"])}')
-        D(words(f'The given expression is not used: {exact["reason"]}.'))
+    section('Error analysis')
+    error_section(D, pb, space, run, exact)
+
+    section('Convergence studies')
+    convergence_section(D, pb, report['analysis'], report['analysis_note'])
+
+    section('Verification')
+    verification_section(D, report['items'])
+
+    section('Warnings and diagnostics')
+    warning_section(D, report['warnings'])
 
     section('Interpretation of the results')
     start, final = run['levels'][0], run['final']
@@ -874,7 +1282,10 @@ def build_sheet(pb, space, run, exact, lambda_max):
     D(words('Stability is not accuracy. To judge accuracy, refine the mesh and the time step and compare, or use a verified exact solution.'))
 
     section('Limits of this sheet')
-    for line in ('The numbers are floating point results of an independent Python implementation of the same formulas as the browser solver; agreement of the two does not prove the formulation.',
+    for line in ('The numbers are floating point results of a second Python implementation of the same formulas as the browser solver; agreement of the two does not prove the formulation.',
+                 'This sheet, the browser solver and their tests have the same authors; no check here is an independent third-party validation.',
+                 'Known numerical limits (measured in particular tests, no warning is guaranteed): extreme conductivity ratios lose digits; very narrow sources can be missed by quadrature; time-dependent data are sampled only at the time levels; with incompatible data Crank–Nicolson can drop to first order.',
+                 'No analytical solution is searched for automatically: only an expression entered by the user is used, and only after it is checked.',
                  'Quadrature of non-polynomial or non-smooth coefficients and sources is approximate; kinks or jumps inside an element reduce the accuracy.',
                  'Linear one-dimensional heat conduction only.'):
         D(words(line))
@@ -883,15 +1294,19 @@ def build_sheet(pb, space, run, exact, lambda_max):
 
 # ---------- 7. GİRİŞ ----------
 def make_sheet(payload, symbolic=True):
-    """payload: {form, exact, step}. symbolic=False (süre aşımı sonrası ikinci deneme): analitik denetim atlanır."""
+    """payload: {form, exact, step, browser?, analysis?}. browser: sayfanın bu koşudaki son sonucu; analysis: sayfadaki
+    hata çözümlemesi (ikisi de yalnız sayısal, katı şema). symbolic=False (süre aşımı sonrası ikinci deneme): analitik
+    denetim ve adım adım integraller atlanır."""
     try:
         step = int(payload.get('step', 0))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise UserError('The step to show must be an integer.')
-    pb = define_problem(payload.get('form'), step)
+    form = payload.get('form')
+    pb = define_problem(form, step)
     space = Space(pb)
     steps = pb['steps']
-    run = march(space, {steps // 4, steps // 2, 3 * steps // 4, steps})
+    monitor = checks.StepMonitor(space, float(pb['dt']), float(pb['theta']), steps)
+    run = march(space, {steps // 4, steps // 2, 3 * steps // 4, steps}, monitor)
     lambda_max = space.lambda_max()
     exact = None
     text_exact = str(payload.get('exact') or '').strip()
@@ -904,9 +1319,22 @@ def make_sheet(payload, symbolic=True):
         exact = {**verdict, 'u': candidate}
         if verdict['status'].startswith('verified'):
             exact['errors'] = exact_errors(space, run['final'], candidate, float(pb['t_end']))
-    text = build_sheet(pb, space, run, exact, lambda_max)
+            exact['errors_step'] = exact_errors(space, run['system']['next'], candidate, run['system']['t1'])
+    browser = checks.parse_browser(payload.get('browser'), space)
+    analysis, analysis_note = checks.parse_analysis(payload.get('analysis'), pb)
+    times = [run['system']['t0'], run['system']['t1']]
+    bilinear = checks.bilinear_check(space, t, times)
+    quadrature = checks.quadrature_diagnostic(space, [0.0, float(pb['t_end']) / 2, float(pb['t_end'])], space.reference_rule(CHECK_POINTS))
+    trace = checks.traceability(form, pb, text_exact, exact['u'] if exact else None, t)
+    items = checks.verification_items(pb, space, run, monitor, bilinear, quadrature, exact, browser, analysis, trace)
+    warnings = checks.diagnostics(pb, space, run, exact, lambda_max, quadrature, browser, analysis, analysis_note)
+    report = {'trace': trace, 'items': items, 'warnings': warnings, 'analysis': analysis, 'analysis_note': analysis_note, 'symbolic': symbolic}
+    text = build_sheet(pb, space, run, exact, lambda_max, report)
     matrices = {'M': space.M, 'K': space.K, 'H': space.H} if space.count <= MATRIX_LIMIT else None
     return {'module': 'transient', 'text': text, 'tex': base.build_tex(text), 'nodal': run['final'], 'step': step,
             'step_nodal': run['system']['next'], 'matrices': matrices, 'energy_end': run['energy_end'], 'totals': run['totals'],
-            'lambda_max': lambda_max,
-            'exact': None if exact is None else {'status': exact['status'], 'reason': exact['reason'], 'errors': exact.get('errors')}}
+            'lambda_max': lambda_max, 'has_analysis': analysis is not None,
+            'verification': [{key: item[key] for key in ('id', 'name', 'class', 'status', 'result')} for item in items],
+            'warnings': warnings,
+            'exact': None if exact is None else {'status': exact['status'], 'reason': exact['reason'],
+                                                 'errors': None if not exact.get('errors') else {key: exact['errors'][key] for key in ('nodal', 'l2', 'h1', 'max')}}}

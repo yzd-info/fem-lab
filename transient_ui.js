@@ -438,7 +438,9 @@ function runCompare() {
    Statik sayfadaki yol ile aynıdır: sunucu (fem_sheet.py → transient_sheet.py) metni üretir, MathJax dizer; .tex aynı
    metinden, PDF sunucuda aynı GİRDİDEN yeniden üretilen .tex'ten derlenir (istemci LaTeX göndermez). */
 const SERVER_HINT = 'The solution sheet needs the server: run "python3 server.py" in the project folder and open http://localhost:8000/transient.html.';
-const sheetPayload = () => ({ module: 'transient', form: state.form, exact: state.exactText, step: state.sheetStep });
+/* Hata analizi yapılmışsa sayıları kâğıda gider; yapılmamışsa kâğıt yakınsama bölümünün neden boş olduğunu yazar. */
+const analysisReady = () => !!state.report && !state.report.failure;
+const sheetPayload = () => ({ module: 'transient', form: state.form, exact: state.exactText, step: state.sheetStep, ...lib.data.sheetExtras(state.data, state.report) });
 async function postJSON(path, payload) {
   try { return await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }); }
   catch { throw new Error(SERVER_HINT); }
@@ -463,7 +465,8 @@ function sheetCheckHtml(d, sheet) {
   return `Cross-check (browser ↔ Python solution):<ul class="check-list">${check.map((item) => `<li class="${item.ok === false ? 'bad' : ''}">${item.ok === false ? '✗' : item.ok ? '✓' : '·'} ${esc(item.text)}</li>`).join('')}</ul>`;
 }
 function drawSheet(d) {
-  const current = state.sheet && state.sheet.version === state.version && state.sheet.step === state.sheetStep;
+  const current = state.sheet && state.sheet.version === state.version && state.sheet.step === state.sheetStep
+    && state.sheet.analysed === analysisReady();
   $('sheet-step').max = d.steps - 1;
   if (document.activeElement !== $('sheet-step')) $('sheet-step').value = state.sheetStep;
   $('sheet-generate').disabled = state.sheetBusy || state.stale;
@@ -472,21 +475,24 @@ function drawSheet(d) {
   $('sheet-pdf').disabled = !current || state.sheetBusy;
   const old = state.sheet && state.sheet.version === state.version && !current;
   $('sheet-status').textContent = state.sheetBusy ? 'Computing on the server (exact element integrals and an independent time march; long runs take longer)…'
-    : state.sheetError || (state.stale ? 'The inputs changed after this run: run the simulation again first.' : old ? 'The sheet below was made for another step; generate it again.' : '');
+    : state.sheetError || (state.stale ? 'The inputs changed after this run: run the simulation again first.' : old ? (state.sheet.step !== state.sheetStep ? 'The sheet below was made for another step; generate it again.' : 'The error analysis was run after this sheet was made; generate it again to include it.')
+      : analysisReady() ? '' : 'To include error estimates and convergence tables, run the Error analysis before generating the sheet.');
   const visible = !!state.sheet && state.sheet.version === state.version;
   $('derivation').hidden = !visible;
   $('sheet-check').hidden = !visible;
 }
 async function generateSheet() {
   const version = state.version, step = state.sheetStep, d = state.data;
+  /* İstek, kâğıt ve PDF AYNI nesneden gider: kâğıt üretilirken biten bir analiz PDF'i ekrandaki metinden ayıramaz. */
+  const payload = sheetPayload(), analysed = analysisReady();
   state.sheetBusy = true; state.sheetError = '';
   render();
   try {
-    const response = await postJSON('api/sheet', sheetPayload());
+    const response = await postJSON('api/sheet', payload);
     const result = await response.json().catch(() => ({ error: SERVER_HINT }));
     if (!response.ok) throw new Error(result.error || 'The solution sheet could not be generated.');
     if (state.version === version) {
-      state.sheet = { ...result, version, step, payload: sheetPayload() };
+      state.sheet = { ...result, version, step, payload, analysed };
       $('sheet-check').innerHTML = sheetCheckHtml(d, result);
       await renderMathText($('derivation'), result.text);
     }

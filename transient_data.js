@@ -458,6 +458,30 @@ function transientData(core, solver, basis) {
     return items;
   }
 
+  /* Kâğıda eklenecek TARAYICI verisi: bu koşunun düğüm sonucu (karşılaştırma için) ve hata analizi yapılmışsa onun
+     sayıları. Hiçbir şey yeniden hesaplanmaz ve yalnız sayı/durum alanları kopyalanır; sunucu bunları katı bir şemayla
+     okur, tarayıcıdan metin ya da LaTeX kabul etmez. report: sayfanın hata analizi nesnesi (yoksa null). */
+  function sheetExtras(data, report) {
+    const browser = { nodal: data.frames[data.steps], energy_end: data.result.balance.energy[data.steps], quadrature: data.result.quadrature };
+    if (!report || report.failure || !report.run || !report.space || !report.time) return { browser, analysis: null };
+    const keys = ['l2', 'h1', 'max'];
+    const pick = (values) => Object.fromEntries(keys.map((k) => [k, values[k]]));
+    const measure = (m) => (m ? { errors: pick(m.errors), status: pick(m.status) } : null);
+    const study = (s, count, steps) => (!s.available ? { available: false } : {
+      available: true,
+      points: s.points.map((point) => ({ count: point[count], size: point.size, unstable: !!point.unstable,
+        errors: point.unstable ? null : pick(point.errors), status: point.unstable ? null : pick(point.status),
+        total: point.total ? pick(point.total) : null })),
+      rates: Object.fromEntries(keys.map((k) => [k, s.norms[k].rates])),
+      theory: pick(s.theory), applicable: s.applicability.applicable, steps: s[steps]
+    });
+    return { browser, analysis: {
+      n: data.pb.n, p: data.pb.p, dt: data.pb.dt, theta: data.pb.theta, t: data.pb.tEnd, kind: report.run.kind,
+      run: { total: measure(report.run.total), time: measure(report.run.time), space: measure(report.run.space), reference: report.run.reference || null },
+      space: study(report.space, 'n', 'timeSteps'), time: study(report.time, 'steps', 'referenceSteps')
+    } };
+  }
+
   /* ---------- 10. ÇALIŞTIRMADAN ÖNCE DENETİM ----------
      Neden: kullanıcı hatayı "Run"a bastıktan sonra değil, yazarken ve neyin eksik olduğuyla görsün. Aynı kurallar
      kullanılır (buildProblem + çözücünün checkProblem ve assemble işlevleri); ayrı bir doğrulama mantığı yoktur. Sınır
@@ -488,7 +512,7 @@ function transientData(core, solver, basis) {
     }
   }
 
-  return { canonicalForm, layerRanges, preview, sheetCheck, buildProblem, simulate, heatSeries, endFluxes, fluxProfile, steady, stiffOscillation, comparisons, explore, curve, valueAt, partsRange, nodalPoints, buildUp, globalShape, inputInitial, nodeHistory, nodalExtrema,
+  return { canonicalForm, layerRanges, preview, sheetCheck, sheetExtras, buildProblem, simulate, heatSeries, endFluxes, fluxProfile, steady, stiffOscillation, comparisons, explore, curve, valueAt, partsRange, nodalPoints, buildUp, globalShape, inputInitial, nodeHistory, nodalExtrema,
     playbackStride, nextFrame, surface, surfaceGeometry, stepSystemAt, matrixWindow };
 }
 
