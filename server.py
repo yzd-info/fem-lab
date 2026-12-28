@@ -2,6 +2,7 @@
 """server.py — yerel sunucu (yalnızca standart kütüphane).
 
     python3 server.py            →  http://localhost:8000
+    python3 server.py --port 0   →  OS-selected loopback port (desktop application)
 
 Görevi küçük ve net: sayfayı sunar, çözüm kâğıdını fem_sheet.py'ye hesaplatır, istenirse PDF'e derler.
   GET  /            → index.html
@@ -17,6 +18,7 @@ Güvenlik: yalnızca 127.0.0.1'i dinler; PDF için istemciden LaTeX metni KABUL 
 sunucuda aynı girdiden yeniden üretilir (istemcinin yolladığı keyfi LaTeX derlenmez).
 """
 import json
+import argparse
 import shutil
 import subprocess
 import sys
@@ -139,6 +141,18 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+# Neden: masaüstü uygulaması boş bir loopback portu seçebilirken elle başlatılan sunucu 8000'i korur.
+def main():
+    parser = argparse.ArgumentParser(description='Run the FEM LAB local server.')
+    parser.add_argument('--port', type=int, default=PORT, help='loopback port; 0 asks the OS for an available port')
+    args = parser.parse_args()
+    if args.port < 0 or args.port > 65535:
+        parser.error('port must be between 0 and 65535')
+    server = ThreadingHTTPServer(('127.0.0.1', args.port), Handler)
+    print(f'FEMLAB_PORT={server.server_port}', flush=True)
+    print(f'FEM LAB: http://127.0.0.1:{server.server_port}   (PDF: {"pdflatex found" if LATEX else "no pdflatex, print from the browser"})', flush=True)
+    server.serve_forever()
+
+
 if __name__ == '__main__':
-    print(f'FEM LAB: http://localhost:{PORT}   (PDF: {"pdflatex found" if LATEX else "no pdflatex, print from the browser"})')
-    ThreadingHTTPServer(('127.0.0.1', PORT), Handler).serve_forever()
+    main()

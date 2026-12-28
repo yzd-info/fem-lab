@@ -3,6 +3,8 @@
 
     python3 run_checks.py              hepsi (CI'daki test komutlarının tamamı + statik denetimler)
     python3 run_checks.py --transient  yalnız zamana bağlı modül + statik denetimler
+    python3 run_checks.py --heat2d     yalnız 2B ısı modülü
+    python3 run_checks.py --desktop    masaüstü başlatıcı ↔ geçici yerel sunucu
     python3 run_checks.py --quick      uzun doğrulamaları (girdi korpusu, --full doğrulama) atlar; ATLADIĞINI yazar
     python3 run_checks.py --only ad    adı "ad" içeren adımlar
 
@@ -49,6 +51,7 @@ STEPS = [
     ('transient', False, 'python tests_transient_sheet_campaign.py'),
     ('heat2d', False, 'node tests_heat2d.js'),
     ('heat2d', False, 'python verification/heat2d_skfem.py'),
+    ('desktop', False, 'python tests_desktop_launcher.py'),
 ]
 
 
@@ -99,6 +102,7 @@ def main():
     parser = argparse.ArgumentParser(description='Run all local checks of FEM LAB.')
     parser.add_argument('--transient', action='store_true', help='only the time dependent module')
     parser.add_argument('--heat2d', action='store_true', help='only the 2D heat module')
+    parser.add_argument('--desktop', action='store_true', help='only desktop-launch integration')
     parser.add_argument('--quick', action='store_true', help='skip the long static verification steps')
     parser.add_argument('--only', help='run only the steps whose command contains this text')
     parser.add_argument('--timeout', type=int, default=900, help='seconds per step')
@@ -123,7 +127,7 @@ def main():
 
     skipped = []
     for group, long, command in STEPS:
-        if (options.transient and group != 'transient') or (options.heat2d and group != 'heat2d') or (options.only and options.only not in command):
+        if (options.transient and group != 'transient') or (options.heat2d and group != 'heat2d') or (options.desktop and group != 'desktop') or (options.only and options.only not in command):
             skipped.append(command)
             continue
         if options.quick and long:

@@ -124,6 +124,8 @@ jobs:
         run: node tests_heat2d.js
       - name: 2D Q4 çözümü scikit-fem ile bağımsız çapraz kontrol
         run: python verification/heat2d_skfem.py
+      - name: Masaüstü uygulaması için loopback sunucu başlatma
+        run: python tests_desktop_launcher.py
 
       - name: Korpus raporunu sakla
         if: always()

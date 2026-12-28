@@ -457,6 +457,7 @@ python3 tests_transient_sheet.py
 python3 tests_transient_sheet_campaign.py
 node tests_heat2d.js
 python3 verification/heat2d_skfem.py
+python3 tests_desktop_launcher.py
 ```
 
 Or all of the above, plus syntax and consistency checks, with one command:
@@ -486,6 +487,7 @@ python3 run_checks.py
 | `tests_transient_sheet_campaign.py` (104 checks) | heat solution sheet campaign SS01–SS20: numbers in the sheet text against independent expectations, warnings, verification statuses, LaTeX |
 | `tests_heat2d.js` (25 checks) | 2D Q4 exact element matrices, loads, heat signs, energy/residual identities, report-row regression, input rejection and the book fin table |
 | `verification/heat2d_skfem.py` | 2D book benchmark cross-implementation check against scikit-fem and NumPy |
+| `tests_desktop_launcher.py` | desktop startup path: OS-selected loopback port and 2D page response |
 
 The 1D time-dependent and 2D pages have no automated real-browser suite. The 2D page was manually checked in a real
 browser for the book input, solve, canvas field, time controls and report table. Layout and drawing are not covered by CI.
@@ -540,6 +542,11 @@ numerical reference, not an exact solution. A separate scikit-fem implementation
 march; it is a cross-implementation check of the same model, not third-party validation. The repository's 1D engine
 campaign T01–T10 does not cover this page. Details and exact reproducibility commands are in
 [docs/HEAT2D.md](docs/HEAT2D.md).
+
+On macOS, a small native app wrapper can open the 2D page in its own window and manage the existing local server
+automatically. Its build steps and folder layout are in [desktop/macos/README.md](desktop/macos/README.md). This keeps
+the tested Python and browser workflow; it removes the need to open Terminal or type a localhost address, while the
+server remains loopback-only in the background.
 
 Details: [docs/MATEMATIK.md](docs/MATEMATIK.md) and [docs/DOGRULAMA.md](docs/DOGRULAMA.md).
 
