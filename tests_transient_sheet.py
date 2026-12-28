@@ -111,11 +111,11 @@ book = results[0]
 check('Örnek 3.6: T1 = 62.157, T2 = 43.086 (kitap, s. 85)', abs(book['nodal'][0] - 62.157) < 5e-4 and abs(book['nodal'][1] - 43.086) < 5e-4)
 text = book['text']
 titles = re.findall(r'^## (\d+)\. (.*)$', text, re.M)
-expected = ['Physical problem', 'Governing equation', 'Initial condition', 'Boundary conditions', 'Material properties', 'Assumptions and scope', 'Weak form: derivation',
-            'Boundary terms', 'Spatial discretization', 'Mesh and basis functions', 'Element matrices', 'Global assembly', 'Time discretization', 'θ-method',
-            'Linear system of the step n = 0', 'Parameters', 'Numerical results', 'Heat balance and numerical checks', 'Error and verification information',
-            'Interpretation of the results', 'Limits of this sheet']
-check('kâğıt bölümleri sırasıyla ve numaralı', [t for _, t in titles] == expected and [int(i) for i, _ in titles] == list(range(1, 22)))
+expected = ['Physical problem', 'Input data and traceability', 'Governing equation', 'Initial condition', 'Boundary conditions', 'Material properties', 'Assumptions and scope',
+            'Weak form: derivation', 'Boundary terms', 'Spatial discretization', 'Mesh and basis functions', 'Element integrals and matrices', 'Element load vectors', 'Global assembly',
+            'Time discretization', 'θ-method', 'Linear system of the step n = 0', 'Parameters', 'Numerical results', 'Heat balance and numerical checks', 'Error analysis',
+            'Convergence studies', 'Verification', 'Warnings and diagnostics', 'Interpretation of the results', 'Limits of this sheet']
+check('kâğıt bölümleri sırasıyla ve numaralı', [t for _, t in titles] == expected and [int(i) for i, _ in titles] == list(range(1, len(expected) + 1)))
 check('eleman matrisleri sabit katsayıda KESİN çarpanla yazılır', r'\frac{1}{3}' in text and 'exact integrals' in text)
 check('seçili adım sistemi: matris, sağ taraf, çözüm', r'\mathbf{A} = ' in text and r'\mathbf{b} = ' in text and r'\mathbf{T}^{n+1} = ' in text)
 check('analitik çözüm verilmezse doğruluk İDDİA EDİLMEZ', 'NOT assessed' in text.replace('}', '').replace('{', ''))

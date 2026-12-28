@@ -46,6 +46,7 @@ STEPS = [
     ('transient', False, 'node tests_transient_error.js'),
     ('transient', False, 'node tests_transient_teaching.js'),
     ('transient', False, 'python tests_transient_sheet.py'),
+    ('transient', False, 'python tests_transient_sheet_campaign.py'),
 ]
 
 
@@ -115,7 +116,7 @@ def main():
         problems = check()
         record(name, not problems, '; '.join(problems), time.time() - start)
     if not shutil.which('pdflatex'):
-        print('NOTE  pdflatex not found: the LaTeX compilation checks inside tests.py and tests_transient_sheet.py will be skipped.')
+        print('NOTE  pdflatex not found: the LaTeX compilation checks inside tests.py, tests_transient_sheet.py and tests_transient_sheet_campaign.py will be skipped.')
 
     skipped = []
     for group, long, command in STEPS:
