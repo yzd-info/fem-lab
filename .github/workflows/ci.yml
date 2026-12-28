@@ -120,6 +120,10 @@ jobs:
         run: python tests_transient_sheet.py
       - name: Zamana bağlı çözüm kâğıdı kampanyası (tests_transient_sheet_campaign.py)
         run: python tests_transient_sheet_campaign.py
+      - name: 2D Q4 ısı iletimi kapalı form ve kitap testleri
+        run: node tests_heat2d.js
+      - name: 2D Q4 çözümü scikit-fem ile bağımsız çapraz kontrol
+        run: python verification/heat2d_skfem.py
 
       - name: Korpus raporunu sakla
         if: always()

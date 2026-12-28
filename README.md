@@ -1,7 +1,6 @@
 # FEM LAB
 
-**Interactive one-dimensional finite elements: see how a differential equation becomes a linear system, solve it, and
-check the result.**
+**Interactive finite elements: see how a differential equation becomes a linear system, solve it, and check the result.**
 
 [![CI](https://github.com/yzd-info/fem-lab/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yzd-info/fem-lab/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -33,6 +32,7 @@ $p = 3$ (frames captured from the running application):
 [How it works](#how-it-works) · [Supported problems](#supported-problems) ·
 [Time-dependent heat equation](#time-dependent-heat-equation) · [Quick start](#quick-start) ·
 [Worked example](#worked-example) · [Verification](#verification) · [Limitations](#limitations) ·
+[2D heat conduction](#two-dimensional-heat-conduction) ·
 [Architecture](#architecture) · [Documentation](#documentation) · [Citation](#citing-fem-lab) · [Reference](#reference) ·
 [License](#license)
 
@@ -52,7 +52,9 @@ FEM LAB is built to keep that road visible:
   the checks say what was skipped.
 - **Limits are stated.** A deviation measured against a fine mesh is called a difference, not an error.
 
-It is a **1D tool** for learning and for checking hand calculations. It is not a general-purpose FEM package.
+The established steady and time-dependent solvers are **1D**. A separate, bounded **2D transient heat** page is also
+available for the rectangular Q4 model described below. FEM LAB is for learning and checking hand calculations; it is
+not a general-purpose FEM package.
 
 ## What you can explore
 
@@ -453,6 +455,8 @@ node tests_transient_error.js
 node tests_transient_teaching.js
 python3 tests_transient_sheet.py
 python3 tests_transient_sheet_campaign.py
+node tests_heat2d.js
+python3 verification/heat2d_skfem.py
 ```
 
 Or all of the above, plus syntax and consistency checks, with one command:
@@ -480,8 +484,11 @@ python3 run_checks.py
 | `tests_transient_teaching.js` (58 checks) | error decomposition, mesh × time step exploration, interpretation notes |
 | `tests_transient_sheet.py` (107 checks) | heat solution sheet against the browser solution, content, invalid input, LaTeX, server routes |
 | `tests_transient_sheet_campaign.py` (104 checks) | heat solution sheet campaign SS01–SS20: numbers in the sheet text against independent expectations, warnings, verification statuses, LaTeX |
+| `tests_heat2d.js` (25 checks) | 2D Q4 exact element matrices, loads, heat signs, energy/residual identities, report-row regression, input rejection and the book fin table |
+| `verification/heat2d_skfem.py` | 2D book benchmark cross-implementation check against scikit-fem and NumPy |
 
-The time-dependent page has no automated test in a real browser: its layout and drawing were checked by hand.
+The 1D time-dependent and 2D pages have no automated real-browser suite. The 2D page was manually checked in a real
+browser for the book input, solve, canvas field, time controls and report table. Layout and drawing are not covered by CI.
 
 GitHub Actions runs these on every pull request and every push to `main`, with Python 3.9 and 3.12.
 </details>
@@ -495,6 +502,7 @@ GitHub Actions runs these on every pull request and every push to `main`, with P
 | Heat module | Linear only: no temperature- or time-dependent properties or h, radiation, phase change, point sources, interfaces inside elements, advection, mass lumping or variable Δt. |
 | Heat module, numerical | Time-dependent data are read only at the time levels, so features near or below Δt can be missed without a warning. Crank–Nicolson showed first order in a test with incompatible initial and end data. Very narrow sources can slip past the quadrature check. Extreme conductivity ratios, and enormous time steps with no prescribed or convective end, lose digits. Measured cases: [Known limitations](docs/TRANSIENT.md#known-limitations). |
 | Heat module, interface | Not validated in Safari or on real mobile browsers; inputs are lost on reload. |
+| 2D heat module | First scoped release only: rectangular Q4, constant diagonal material/source, constant edge data, uniform scalar initial state and θ in [0.5,1]. No general analytical error or convergence study. See [the complete 2D limits](docs/HEAT2D.md#current-limitations). |
 | Discretisation | Uniform meshes, $n \le 64$, $p \le 4$ (higher degrees would call for Gauss–Lobatto nodes). |
 | Stability | Standard Galerkin without stabilisation: it can oscillate for convection-dominated problems on coarse meshes, and gives no stability guarantee for first-order problems. The application warns in cases it can detect; it does not correct. |
 | Initial value problems | $`u'(x_0)`$ holds only weakly; stability depends on the mesh; phase error accumulates for oscillatory solutions. |
@@ -507,6 +515,31 @@ GitHub Actions runs these on every pull request and every push to `main`, with P
 
 The other rows of this table describe the steady solver; the limits of the heat module are given in
 [its section](#time-dependent-heat-equation) and in [docs/TRANSIENT.md](docs/TRANSIENT.md).
+
+## Two-dimensional heat conduction
+
+The separate page <http://localhost:8000/heat2d.html> is a first, deliberately bounded 2D transient heat model. It
+uses a structured rectangular mesh of bilinear Q4 elements, diagonal constant conductivity components Kₓₓ and Kᵧᵧ,
+constant volumetric heat capacity and uniform source. Each of the four outer edges accepts a fixed temperature, inward
+heat flux, convection (Robin), or insulation. The user chooses a constant time step and θ in [0.5, 1].
+
+The view renders the computed Q4 temperature field, isotherms, mesh and physical heat-flux vectors; a time slider and
+play control visit stored time levels, and a pointer probe evaluates the same Q4 field. The generated mathematical
+sheet records the weak form, Q4 basis and quadrature, element matrices, connectivity, selected final step, nodal field,
+energy balance and limitations. Inputs must use one consistent unit system; FEM LAB does not convert units.
+
+This module is separate from the 1D transient solver. It does not yet support arbitrary geometry, triangles, nonuniform
+or layered material, off-diagonal conductivity, spatially or temporally varying data, time-dependent boundary data,
+nonlinear or radiation conditions, nonuniform meshes, adaptive refinement, explicit θ < 1/2, or a general error and
+convergence study. Initial temperature is a uniform scalar, with prescribed-temperature nodes set to their boundary
+values at t = 0. Conflicting values at shared Dirichlet corners are rejected. A small discrete energy residual and
+time-step residual establish algebraic consistency for the solved system, not continuum accuracy.
+
+The first benchmark is the rectangular fin in Pepper–Heinrich, Chapter 5, §5.10. The published Q4 nodal table is a
+numerical reference, not an exact solution. A separate scikit-fem implementation cross-checks the assembly and time
+march; it is a cross-implementation check of the same model, not third-party validation. The repository's 1D engine
+campaign T01–T10 does not cover this page. Details and exact reproducibility commands are in
+[docs/HEAT2D.md](docs/HEAT2D.md).
 
 Details: [docs/MATEMATIK.md](docs/MATEMATIK.md) and [docs/DOGRULAMA.md](docs/DOGRULAMA.md).
 

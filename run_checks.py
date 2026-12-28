@@ -47,6 +47,8 @@ STEPS = [
     ('transient', False, 'node tests_transient_teaching.js'),
     ('transient', False, 'python tests_transient_sheet.py'),
     ('transient', False, 'python tests_transient_sheet_campaign.py'),
+    ('heat2d', False, 'node tests_heat2d.js'),
+    ('heat2d', False, 'python verification/heat2d_skfem.py'),
 ]
 
 
@@ -79,7 +81,7 @@ def page_assets():
     """Sayfaların <script src> ile istediği her yerel dosya var olmalı ve server.py onu sunmalı."""
     served = (ROOT / 'server.py').read_text(encoding='utf-8')
     problems = []
-    for page in ('index.html', 'transient.html'):
+    for page in ('index.html', 'transient.html', 'heat2d.html'):
         for name in re.findall(r'<script src="([^":]+\.js)"></script>', (ROOT / page).read_text(encoding='utf-8')):
             if not (ROOT / name).is_file():
                 problems.append(f'{page}: {name} does not exist')
@@ -96,6 +98,7 @@ def tree_state():
 def main():
     parser = argparse.ArgumentParser(description='Run all local checks of FEM LAB.')
     parser.add_argument('--transient', action='store_true', help='only the time dependent module')
+    parser.add_argument('--heat2d', action='store_true', help='only the 2D heat module')
     parser.add_argument('--quick', action='store_true', help='skip the long static verification steps')
     parser.add_argument('--only', help='run only the steps whose command contains this text')
     parser.add_argument('--timeout', type=int, default=900, help='seconds per step')
@@ -120,7 +123,7 @@ def main():
 
     skipped = []
     for group, long, command in STEPS:
-        if (options.transient and group != 'transient') or (options.only and options.only not in command):
+        if (options.transient and group != 'transient') or (options.heat2d and group != 'heat2d') or (options.only and options.only not in command):
             skipped.append(command)
             continue
         if options.quick and long:

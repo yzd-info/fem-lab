@@ -6,6 +6,7 @@
 Görevi küçük ve net: sayfayı sunar, çözüm kâğıdını fem_sheet.py'ye hesaplatır, istenirse PDF'e derler.
   GET  /            → index.html
   GET  /basis_core.js, /fem_sim.js, /fem_sim3d.js → Basis functions kartı, FEM Simulation (2B) ve 3B görünümü
+  GET  /heat2d.html, /heat2d_core.js, /heat2d_ui.js → ayrı 2B geçici ısı iletimi modülü
   POST /api/sheet   → { text, tex, nodal, exact }   (fem_sheet.py ayrı süreçte, süre sınırıyla çalışır)
   POST /api/pdf     → aynı girdiden üretilen .tex'in pdflatex ile derlenmiş hali
   POST /api/exact   → { exact_js }  yalnızca analitik çözüm (grafiklerde bağımsız referans olarak kullanılır)
@@ -100,7 +101,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, (ROOT / self.path[1:]).read_bytes(), 'text/javascript; charset=utf-8')
         elif self.path == '/transient.html':                                    # Time Dependent modülünün sayfası (statik çözücüden ayrı)
             self.send(200, (ROOT / 'transient.html').read_bytes(), 'text/html; charset=utf-8')
+        elif self.path == '/heat2d.html':                                       # 2D ısı sayfası 1D sayısal çekirdeklerden ayrı tutulur
+            self.send(200, (ROOT / 'heat2d.html').read_bytes(), 'text/html; charset=utf-8')
         elif self.path in ('/transient_core.js', '/transient_data.js', '/transient_error.js', '/transient_notes.js', '/transient_ui.js', '/transient3d.js'):   # aynı kural: sabit beyaz liste
+            self.send(200, (ROOT / self.path[1:]).read_bytes(), 'text/javascript; charset=utf-8')
+        elif self.path in ('/heat2d_core.js', '/heat2d_ui.js'):                    # sabit beyaz liste; istemciden dosya yolu alınmaz
             self.send(200, (ROOT / self.path[1:]).read_bytes(), 'text/javascript; charset=utf-8')
         else:
             self.send(404, {'error': 'not found'})
