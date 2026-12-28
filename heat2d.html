@@ -13,7 +13,7 @@
 :root[data-theme=dark]{color-scheme:dark;--page:#0b0b0b;--surface:#111;--ink:#f2f2f2;--ink2:#c9c9c9;--muted:#8f8f8f;--grid:#232323;--axis:#3c3c3c;--border:rgba(255,255,255,.14);--accent:#f47b55}
 :root[data-theme=light]{color-scheme:light}
 *{box-sizing:border-box} [hidden]{display:none!important} body{margin:0;background:var(--page);color:var(--ink);font:14px/1.5 var(--font)} h1,h2,h3,p{margin-top:0} button,input,select{font:inherit;color:inherit} button{cursor:pointer} button:disabled{opacity:.45;cursor:default} :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.top{max-width:1440px;margin:auto;padding:20px 24px 14px}.topline{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap}.brand{display:flex;align-items:center;gap:12px}.brand h1{font-size:23px;letter-spacing:.13em;margin:0}.brand small{font:11px var(--mono);color:var(--muted);letter-spacing:.05em}.actions{display:flex;align-items:center;gap:8px}.nav,.theme button{border:1px solid var(--axis);border-radius:999px;background:transparent;padding:5px 11px;text-decoration:none;font:12px var(--mono)}.theme{display:flex;gap:3px}.theme button[aria-pressed=true]{background:var(--ink);color:var(--page)}.top p{max-width:90ch;color:var(--ink2);margin:9px 0 0}
+.top{max-width:1440px;margin:auto;padding:20px 24px 14px}.topline{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap}.brand{display:flex;align-items:center;gap:12px}.brand-mark{width:42px;height:42px;flex:none;filter:drop-shadow(0 2px 5px rgba(0,0,0,.15))}.brand h1{font-size:23px;letter-spacing:.13em;margin:0}.brand small{font:11px var(--mono);color:var(--muted);letter-spacing:.05em}.actions{display:flex;align-items:center;gap:8px}.nav,.theme button{border:1px solid var(--axis);border-radius:999px;background:transparent;padding:5px 11px;text-decoration:none;font:12px var(--mono)}.theme{display:flex;gap:3px}.theme button[aria-pressed=true]{background:var(--ink);color:var(--page)}.top p{max-width:90ch;color:var(--ink2);margin:9px 0 0}
 .layout{max-width:1440px;margin:auto;padding:0 24px 42px;display:grid;grid-template-columns:330px minmax(0,1fr);gap:16px;align-items:start}.panel{border:1px solid var(--border);border-radius:10px;background:var(--surface);padding:16px;min-width:0}.form{display:flex;flex-direction:column;gap:14px}.form h2{font-size:15px;margin:0}.group{border:0;padding:0;margin:0;display:grid;gap:8px}.group legend{font:11px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin-bottom:4px}.row{display:grid;grid-template-columns:110px minmax(0,1fr);gap:8px;align-items:center}.row label{font:12px var(--mono);color:var(--ink2)}input,select{width:100%;padding:7px 8px;border:1px solid var(--axis);border-radius:6px;background:var(--page);font:13px var(--mono)}input[type=range]{padding:0;accent-color:var(--accent)}.bc-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.bc{border:1px solid var(--border);border-radius:7px;padding:9px;display:grid;gap:6px}.bc h3{font:11px var(--mono);margin:0;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}.bc label{font:11px var(--mono);color:var(--ink2)}.primary,.ghost{border-radius:6px;padding:8px 12px}.primary{border:1px solid var(--ink);background:var(--ink);color:var(--page)}.ghost{border:1px solid var(--axis);background:transparent}.hint{font-size:12px;color:var(--muted);margin:0}.status{border-left:3px solid var(--axis);padding-left:9px;color:var(--ink2);font-size:12px;min-height:20px}.status.error{border-color:#d12727;color:var(--ink)}
 main{display:grid;gap:14px;min-width:0}.visual{padding:12px}.toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:2px 2px 8px}.toggles{display:flex;gap:6px;flex-wrap:wrap}.toggle[aria-pressed=true]{background:var(--ink);color:var(--page);border-color:var(--ink)}.toggle{font:11px var(--mono);padding:5px 9px}.fieldbox{position:relative;min-height:360px;border:1px solid var(--grid);border-radius:7px;overflow:hidden;background:var(--page)}#field{display:block;width:100%;height:min(66vh,660px);min-height:360px;touch-action:none}.placeholder{position:absolute;inset:0;display:grid;place-items:center;color:var(--muted);text-align:center;padding:24px}.legendbar{display:flex;align-items:center;gap:10px;margin:8px 4px 2px;font:11px var(--mono);color:var(--muted)}.gradient{height:10px;flex:1;border-radius:99px;background:linear-gradient(90deg,#482878,#31688e,#35b779,#fde725)}.probe{font:12px var(--mono);color:var(--ink2);min-height:22px;margin:8px 4px 0}.timebar{display:grid;grid-template-columns:auto minmax(100px,1fr) auto auto;gap:10px;align-items:center;margin:9px 4px 0;font:12px var(--mono)}.timebar input{border:0}.readouts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}.metric{border:1px solid var(--border);border-radius:7px;padding:9px}.metric small{display:block;color:var(--muted);font:10px var(--mono);text-transform:uppercase;letter-spacing:.05em}.metric strong{display:block;margin-top:3px;font:14px var(--mono);overflow-wrap:anywhere}.sheet{display:grid;gap:14px}.sheet h2{font-size:17px;margin:0}.sheet h3{font-size:14px;margin:0}.sheet p{color:var(--ink2);margin:0}.sheet details{border-top:1px solid var(--grid);padding-top:10px}.sheet summary{font-weight:600;cursor:pointer}.math{overflow-x:auto;border-left:2px solid var(--accent);padding:8px 12px;margin:9px 0;color:var(--ink)}.matrix{overflow:auto;margin:8px 0}.matrix table,.nodes table{border-collapse:collapse;font:11px var(--mono);white-space:nowrap}.matrix td,.nodes td,.nodes th{padding:4px 7px;border:1px solid var(--border);text-align:right}.nodes{max-height:280px;overflow:auto}.note{font-size:12px;color:var(--muted)}.warn{border-left:3px solid var(--accent);padding:7px 10px;background:color-mix(in srgb,var(--accent) 8%,var(--surface));font-size:12px}
 @media(max-width:900px){.layout{grid-template-columns:1fr}.form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}.form h2,.runrow,.status{grid-column:1/-1}}
@@ -24,34 +24,35 @@ main{display:grid;gap:14px;min-width:0}.visual{padding:12px}.toolbar{display:fle
 <body>
 <header class="top">
   <div class="topline">
-    <div class="brand"><div><h1>FEM LAB</h1><small>2D HEAT CONDUCTION · Q4</small></div></div>
+    <div class="brand"><svg class="brand-mark" viewBox="0 0 48 48" role="img" aria-label="FEM LAB triangle field logo"><defs><linearGradient id="heat" x1="0" y1="1" x2="1" y2="0"><stop stop-color="#3366a8"/><stop offset=".52" stop-color="#28b89a"/><stop offset="1" stop-color="#f2ae45"/></linearGradient></defs><rect x="2" y="2" width="44" height="44" rx="12" fill="#111827"/><path d="M10 35 22 12l16 23H10Z" fill="url(#heat)" stroke="#fff" stroke-width="1.6"/><path d="m22 12 1 23m-13 0 18-11m-11-3 16 14" fill="none" stroke="#fff" stroke-opacity=".82" stroke-width="1.4"/><circle cx="22" cy="12" r="2" fill="#fff"/><circle cx="10" cy="35" r="2" fill="#fff"/><circle cx="38" cy="35" r="2" fill="#fff"/></svg><div><h1>FEM LAB</h1><small>2D HEAT CONDUCTION · TRI3 + Q4</small></div></div>
     <div class="actions"><a class="nav" href="/">1D FEM</a><a class="nav" href="/transient.html">1D heat</a>
       <div class="theme" aria-label="Appearance"><button type="button" data-theme="auto" aria-pressed="true">Auto</button><button type="button" data-theme="light" aria-pressed="false">Light</button><button type="button" data-theme="dark" aria-pressed="false">Dark</button></div></div>
   </div>
-  <p>A book-aligned rectangular Q4 model. The canvas shows the computed finite-element temperature field, isotherms and physical heat-flux vectors. Define every input before solving; the page starts empty.</p>
+  <p>Build the mesh, solve heat conduction, and inspect the field and derivation. Hover over ⓘ for input guidance.</p>
 </header>
 <div class="layout">
   <aside class="panel form" aria-label="Problem inputs">
     <h2>Problem definition</h2>
-    <fieldset class="group"><legend>Rectangle and mesh</legend>
+    <fieldset class="group"><legend title="A uniform nx × ny rectangle grid. T3 splits each cell along its bottom-left to top-right diagonal; Q4 keeps each cell as one bilinear quadrilateral.">Rectangle and mesh ⓘ</legend>
+      <div class="row"><label for="elementType">element</label><select id="elementType" title="T3: three-node linear triangles. Q4: four-node bilinear rectangles."><option value="T3">T3 · linear triangle</option><option value="Q4">Q4 · bilinear quad</option></select></div>
       <div class="row"><label for="Lx">Lₓ</label><input id="Lx" type="number" step="any" placeholder="length"></div>
       <div class="row"><label for="Ly">Lᵧ</label><input id="Ly" type="number" step="any" placeholder="height"></div>
       <div class="row"><label for="nx">elements x</label><input id="nx" type="number" min="1" max="32" step="1" placeholder="1–32"></div>
       <div class="row"><label for="ny">elements y</label><input id="ny" type="number" min="1" max="32" step="1" placeholder="1–32"></div>
     </fieldset>
-    <fieldset class="group"><legend>Material and source</legend>
+    <fieldset class="group"><legend title="Use one consistent unit system. C is volumetric heat capacity ρcₚ; Q is positive for heat generation and negative for extraction.">Material and source ⓘ</legend>
       <div class="row"><label for="Kxx">Kₓₓ</label><input id="Kxx" type="number" step="any" placeholder="conductivity x"></div>
       <div class="row"><label for="Kyy">Kᵧᵧ</label><input id="Kyy" type="number" step="any" placeholder="conductivity y"></div>
       <div class="row"><label for="C">ρ cₚ</label><input id="C" type="number" step="any" placeholder="volumetric capacity"></div>
       <div class="row"><label for="Q">Q</label><input id="Q" type="number" step="any" placeholder="uniform source"></div>
       <div class="row"><label for="T0">T₀</label><input id="T0" type="number" step="any" placeholder="initial temperature"></div>
     </fieldset>
-    <fieldset class="group"><legend>Time integration</legend>
+    <fieldset class="group"><legend title="The solver uses a constant step and θ-method. θ=0.5 is Crank–Nicolson; θ=1 is backward Euler.">Time integration ⓘ</legend>
       <div class="row"><label for="dt">Δt</label><input id="dt" type="number" min="0" step="any" placeholder="time step"></div>
       <div class="row"><label for="tEnd">t end</label><input id="tEnd" type="number" min="0" step="any" placeholder="duration"></div>
       <div class="row"><label for="theta">θ</label><select id="theta"><option value="">Choose</option><option value="0.5">0.5 · Crank–Nicolson</option><option value="0.75">0.75 · θ method</option><option value="1">1 · backward Euler</option></select></div>
     </fieldset>
-    <fieldset class="group"><legend>Edge conditions · n outward</legend><p class="hint">Positive entered q is heat into the domain: qᵢₙ = (D∇T)·n. The physical heat-flux vector shown is −D∇T.</p>
+    <fieldset class="group"><legend title="The normal n is outward. Entered q_in=(D∇T)·n is positive into Ω; the plotted physical flux is −D∇T. Robin input is h and ambient temperature T∞.">Edge conditions ⓘ</legend>
       <div class="bc-grid">
         <section class="bc" data-side="left"><h3>Left · x=0</h3><label>Type<select class="type"><option value="">Choose</option><option value="dirichlet">Temperature</option><option value="flux">Inward flux</option><option value="robin">Convection</option><option value="insulated">Insulated</option></select></label><label class="value-row" hidden>Value<input class="value" type="number" step="any"></label><label class="h-row" hidden>h<input class="h" type="number" min="0" step="any"></label><label class="ambient-row" hidden>T∞<input class="ambient" type="number" step="any"></label></section>
         <section class="bc" data-side="right"><h3>Right · x=Lₓ</h3><label>Type<select class="type"><option value="">Choose</option><option value="dirichlet">Temperature</option><option value="flux">Inward flux</option><option value="robin">Convection</option><option value="insulated">Insulated</option></select></label><label class="value-row" hidden>Value<input class="value" type="number" step="any"></label><label class="h-row" hidden>h<input class="h" type="number" min="0" step="any"></label><label class="ambient-row" hidden>T∞<input class="ambient" type="number" step="any"></label></section>
@@ -61,7 +62,7 @@ main{display:grid;gap:14px;min-width:0}.visual{padding:12px}.toolbar{display:fle
     </fieldset>
     <div class="runrow"><button class="primary" id="run" type="button">Solve</button> <button class="ghost" id="print" type="button" disabled>Print solution sheet</button></div>
     <div id="status" class="status" role="status">Enter geometry, material, time and all four edge types.</div>
-    <p class="hint">Use one consistent unit system. No unit conversion is performed. θ is restricted to [0.5, 1] for this first release; the consistent capacity matrix is used.</p>
+    <p class="hint">Inputs are blank by design. ⓘ labels explain details on hover.</p>
   </aside>
   <main>
     <section class="panel visual">
@@ -76,12 +77,12 @@ main{display:grid;gap:14px;min-width:0}.visual{padding:12px}.toolbar{display:fle
       <div class="timebar"><span id="time-label">Time level</span><input id="time" type="range" min="0" max="0" value="0" disabled><span id="time-value">—</span><button id="play" class="ghost" type="button" disabled>Play</button></div>
     </section>
     <section class="readouts" aria-label="Numerical summary">
-      <div class="metric"><small>Nodes / Q4 elements</small><strong id="count">—</strong></div>
+      <div class="metric"><small>Nodes / elements</small><strong id="count">—</strong></div>
       <div class="metric"><small>Selected time</small><strong id="time-metric">—</strong></div>
       <div class="metric"><small>Stored energy</small><strong id="energy">—</strong></div>
       <div class="metric"><small>Step residual</small><strong id="residual">—</strong></div>
     </section>
-    <section class="panel sheet" id="sheet"><h2>Mathematical solution sheet</h2><p>After solving, this report will show the model, weak form, Q4 integrals, assembly, selected time-step system, results, balance and limitations.</p></section>
+    <section class="panel sheet" id="sheet"><h2>Mathematical solution sheet</h2><p>After solving, the report derives the selected element integrals, mesh connectivity, assembled step system and numerical results.</p></section>
   </main>
 </div>
 <script src="heat2d_core.js"></script>

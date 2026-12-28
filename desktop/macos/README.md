@@ -1,6 +1,7 @@
 # macOS desktop app
 
-This native window wrapper keeps the existing FEM LAB pages and Python solution/PDF server. It starts the server on an
+This native window wrapper keeps the existing FEM LAB pages and Python solution/PDF server. Its app bundle includes a
+custom FEM LAB triangle-mesh icon (`AppIcon.icns`), drawn from `AppIconGenerator.m`. It starts the server on an
 OS-selected loopback port, opens the 2D page in a WebKit window, and stops its own server when the app quits. The server
 continues to bind only to `127.0.0.1`; no network interface is exposed. No third-party app framework is added.
 

@@ -14,7 +14,7 @@ if [ -e "$APP_PATH" ]; then
   exit 1
 fi
 
-mkdir -p "$APP_PATH/Contents/MacOS"
+mkdir -p "$APP_PATH/Contents/MacOS" "$APP_PATH/Contents/Resources"
 cat > "$APP_PATH/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -23,6 +23,7 @@ cat > "$APP_PATH/Contents/Info.plist" <<'PLIST'
   <key>CFBundleDisplayName</key><string>FEM LAB</string>
   <key>CFBundleIdentifier</key><string>com.yzd.femlab.desktop</string>
   <key>CFBundleExecutable</key><string>FEMLAB</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>CFBundleShortVersionString</key><string>0.1</string>
@@ -33,6 +34,7 @@ PLIST
 printf 'APPL????' > "$APP_PATH/Contents/PkgInfo"
 
 clang -fobjc-arc -framework AppKit -framework WebKit "$SCRIPT_DIR/FEMLabApp.m" -o "$APP_PATH/Contents/MacOS/FEMLAB"
+cp "$SCRIPT_DIR/AppIcon.icns" "$APP_PATH/Contents/Resources/AppIcon.icns"
 /usr/bin/codesign --force --deep --sign - "$APP_PATH"
 echo "Built $APP_PATH"
 echo "The app expects the FEM LAB source checkout in the sibling Project folder."

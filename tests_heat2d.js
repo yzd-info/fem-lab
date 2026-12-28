@@ -44,6 +44,29 @@ const anisotropicRef = [[8 / 3, -1 / 6, -4 / 3, -7 / 6], [-1 / 6, 8 / 3, -7 / 6,
 check('anisotropic Q4 conduction matrix matches exact Kxx/Kyy integral', maxDiff(anisotropic.K, anisotropicRef) < 3e-15, `${maxDiff(anisotropic.K, anisotropicRef)}`);
 check('local shape functions form a partition of unity at an interior point', Math.abs(X.shape(0.31, -0.27).N.reduce((a, b) => a + b, 0) - 1) < 2e-15);
 
+const triInput = problem({ elementType: 'T3', Kxx: 2, Kyy: 3, C: 1, nx: 1, ny: 1 });
+const triLocal = X.triangleMatrices(X.validate(triInput), [[0, 0], [1, 0], [1, 1]]);
+const triKRef = [[1, -1, 0], [-1, 2.5, -1.5], [0, -1.5, 1.5]];
+const triMRef = [[2, 1, 1], [1, 2, 1], [1, 1, 2]].map((row) => row.map((v) => v / 24));
+check('T3 triangle conductivity matrix matches its closed-form area-coordinate integral', maxDiff(triLocal.K, triKRef) < 2e-15);
+check('T3 consistent capacity matrix matches A/12 times [2,1,1]', maxDiff(triLocal.M, triMRef) < 2e-15);
+const triMesh = X.assemble(X.validate(problem({ elementType: 'T3', nx: 2, ny: 3, Q: 8 })));
+check('T3 structured mesh splits every rectangle into two positively oriented triangles', triMesh.elements.length === 12 && triMesh.elements.every((e) => e.type === 'T3' && e.area > 0));
+check('T3 source vector integrates to Q times the rectangle area', Math.abs(triMesh.F.reduce((a, b) => a + b, 0) - 8) < 2e-14);
+const triAffine = X.validate(problem({ elementType: 'T3', nx: 2, ny: 2 }));
+const triAssembly = X.assemble(triAffine);
+const affineNodal = Float64Array.from({ length: triAffine.nodeCount }, (_, id) => {
+  const x = id % (triAffine.nx + 1) * triAffine.Lx / triAffine.nx;
+  const y = Math.floor(id / (triAffine.nx + 1)) * triAffine.Ly / triAffine.ny;
+  return 2 + 3 * x - 4 * y;
+});
+const affineProbe = X.evaluate(triAffine, triAssembly, affineNodal, 0.37, 0.61);
+check('T3 interpolation reproduces affine temperature and constant gradient exactly',
+  Math.abs(affineProbe.temperature - (2 + 3 * 0.37 - 4 * 0.61)) < 2e-14 && maxDiff([affineProbe.grad], [[3, -4]]) < 2e-14);
+const triPlus = X.solve(problem({ elementType: 'T3', nx: 2, ny: 2, Q: 5, tEnd: 0.4 }));
+check('T3 insulated uniform source follows the exact spatially uniform Q t/C evolution',
+  triPlus.frames.at(-1).every((v) => Math.abs(v - 302) < 2e-12) && Math.abs(triPlus.balance.at(-1).mismatch) < 1e-10);
+
 const assembled = X.assemble(X.validate(problem({ nx: 2, ny: 2 })));
 const KM = dense(assembled.K), MM = dense(assembled.M);
 check('assembled matrices remain symmetric with no doubled off-diagonal terms', maxDiff(KM, KM[0].map((_, j) => KM.map((r) => r[j]))) < 2e-15 && maxDiff(MM, MM[0].map((_, j) => MM.map((r) => r[j]))) < 2e-15);
@@ -88,6 +111,13 @@ check('book fin energy balance closes and each free equation is solved', Math.ab
 const uiSource = fs.readFileSync(require.resolve('./heat2d_ui.js'), 'utf8');
 check('solution-sheet rows preserve strings when reading Float64Array frames',
   /Array\.from\(r\.frames\[p\.steps\],/.test(uiSource) && !/r\.frames\[p\.steps\]\.map\(/.test(uiSource));
+check('2D UI exposes T3 and Q4 and passes the selected element to the engine',
+  /id="elementType"/.test(fs.readFileSync(require.resolve('./heat2d.html'), 'utf8')) && /elementType: \$\('elementType'\)\.value/.test(uiSource));
+check('T3 mesh drawing includes the documented cell diagonal', /result\.problem\.elementType === 'T3'/.test(uiSource) && /mapPoint\(\(i \+ 1\)/.test(uiSource));
+check('solution sheet documents T3 area-coordinate shape and closed-form integrals',
+  /Nᵢ=\(aᵢ\+bᵢx\+cᵢy\)\/\(2Aₑ\)/.test(uiSource) && /Aₑ\(1\+δᵢⱼ\)\/12/.test(uiSource));
+check('solution sheet provides an actual LaTeX source download from computed results',
+  /function latexDocument\(r\)/.test(uiSource) && /new Blob\(\[latexDocument\(result\)\]/.test(uiSource));
 
 for (const [name, input] of [
   ['theta below supported unconditional-stability range', problem({ theta: 0.49 })],

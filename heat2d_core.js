@@ -41,6 +41,7 @@
     };
     if (!input || typeof input !== 'object') throw new Error('A problem object is required.');
     const p = {
+      elementType: input.elementType || 'Q4',
       Lx: finite('Lx', input.Lx, true), Ly: finite('Ly', input.Ly, true),
       nx: integer('nx', input.nx, 1, 32), ny: integer('ny', input.ny, 1, 32),
       Kxx: finite('Kxx', input.Kxx, true), Kyy: finite('Kyy', input.Kyy, true),
@@ -48,6 +49,7 @@
       T0: finite('T0', input.T0), dt: finite('dt', input.dt, true),
       tEnd: finite('tEnd', input.tEnd, true), theta: finite('theta', input.theta)
     };
+    if (!['Q4', 'T3'].includes(p.elementType)) throw new Error('Element type must be Q4 or T3.');
     if (p.theta < 0.5 || p.theta > 1) throw new Error('For this first 2D release, theta must be in [0.5, 1].');
     const steps = Math.round(p.tEnd / p.dt);
     if (steps < 1 || steps > MAX_STEPS || Math.abs(steps * p.dt - p.tEnd) > 1e-10 * Math.max(p.tEnd, 1)) {
@@ -125,6 +127,23 @@
     return { M, K, hx, hy, detJ };
   }
 
+  // Neden: T3 integrallerini alan koordinatlarından kapalı biçimde kurmak, üçgen eleman için sayısal quadrature'a gerek bırakmaz.
+  function triangleMatrices(p, points) {
+    const [[x1, y1], [x2, y2], [x3, y3]] = points;
+    const det = (x2 - x1) * (y3 - y1) - (x3 - x1) * (y2 - y1);
+    if (!(det > 0)) throw new Error('Triangle nodes must be counter-clockwise and have positive area.');
+    const area = det / 2;
+    const bx = [y2 - y3, y3 - y1, y1 - y2];
+    const by = [x3 - x2, x1 - x3, x2 - x1];
+    const M = Array.from({ length: 3 }, (_, i) => Float64Array.from({ length: 3 }, (_, j) => p.C * area * (i === j ? 2 : 1) / 12));
+    const K = Array.from({ length: 3 }, (_, i) => Float64Array.from({ length: 3 }, (_, j) =>
+      (p.Kxx * bx[i] * bx[j] + p.Kyy * by[i] * by[j]) / (4 * area)));
+    return { M, K, area, det, bx, by };
+  }
+
+  // Neden: rectangle corners and row-major numbering define one reproducible structured mesh before either element family is assembled.
+  function cellPoint(i, j, p) { return [i * p.Lx / p.nx, j * p.Ly / p.ny]; }
+
   // Neden: edge contributions use two-point Gauss integration, exact for the Q4 boundary products.
   function edgeIntegral(length, callback) {
     let out = 0;
@@ -140,19 +159,24 @@
     const n = p.nodeCount, width = p.nx + 2;
     const M = band(n, width), K = band(n, width), H = band(n, width);
     const F = new Float64Array(n), dirichlet = new Map(), elements = [];
-    const local = elementMatrices(p);
+    let local = p.elementType === 'Q4' ? elementMatrices(p) : null;
     for (let j = 0; j < p.ny; j++) for (let i = 0; i < p.nx; i++) {
-      const ids = [nodeId(i, j, p.nx), nodeId(i + 1, j, p.nx), nodeId(i + 1, j + 1, p.nx), nodeId(i, j + 1, p.nx)];
-      elements.push({ i, j, ids });
-      for (let a = 0; a < 4; a++) {
-        const q = shape(0, 0);
-        F[ids[a]] += p.Q * local.detJ * q.N[a] * 4;
-        for (let b = 0; b <= a; b++) {
-          M.add(ids[a], ids[b], local.M[a][b]);
-          K.add(ids[a], ids[b], local.K[a][b]);
+      const bl = nodeId(i, j, p.nx), br = nodeId(i + 1, j, p.nx), tr = nodeId(i + 1, j + 1, p.nx), tl = nodeId(i, j + 1, p.nx);
+      const cell = p.elementType === 'Q4' ? [{ ids: [bl, br, tr, tl], local }] : [
+        { ids: [bl, br, tr], local: triangleMatrices(p, [cellPoint(i, j, p), cellPoint(i + 1, j, p), cellPoint(i + 1, j + 1, p)]) },
+        { ids: [bl, tr, tl], local: triangleMatrices(p, [cellPoint(i, j, p), cellPoint(i + 1, j + 1, p), cellPoint(i, j + 1, p)]) }
+      ];
+      for (const item of cell) {
+        const ids = item.ids, e = item.local, count = ids.length;
+        const localSource = Float64Array.from({ length: count }, () => p.elementType === 'Q4' ? p.Q * e.detJ : p.Q * e.area / 3);
+        elements.push({ i, j, ids, type: p.elementType, area: e.area || e.detJ * 4, localM: e.M, localK: e.K, localSource });
+        for (let a = 0; a < count; a++) {
+          F[ids[a]] += p.elementType === 'Q4' ? p.Q * e.detJ : p.Q * e.area / 3;
+          for (let b = 0; b <= a; b++) { M.add(ids[a], ids[b], e.M[a][b]); K.add(ids[a], ids[b], e.K[a][b]); }
         }
       }
     }
+    if (p.elementType === 'T3') local = triangleMatrices(p, [cellPoint(0, 0, p), cellPoint(1, 0, p), cellPoint(1, 1, p)]);
     const edgeNodes = {
       left: Array.from({ length: p.ny }, (_, j) => [nodeId(0, j, p.nx), nodeId(0, j + 1, p.nx)]),
       right: Array.from({ length: p.ny }, (_, j) => [nodeId(p.nx, j, p.nx), nodeId(p.nx, j + 1, p.nx)]),
@@ -261,6 +285,19 @@
     const xx = Math.max(0, Math.min(p.Lx, x)), yy = Math.max(0, Math.min(p.Ly, y));
     const i = Math.min(p.nx - 1, Math.floor(xx / (p.Lx / p.nx)));
     const j = Math.min(p.ny - 1, Math.floor(yy / (p.Ly / p.ny)));
+    if (p.elementType === 'T3') {
+      const r = xx / (p.Lx / p.nx) - i, s = yy / (p.Ly / p.ny) - j;
+      const bl = nodeId(i, j, p.nx), br = nodeId(i + 1, j, p.nx), tr = nodeId(i + 1, j + 1, p.nx), tl = nodeId(i, j + 1, p.nx);
+      const ids = s <= r ? [bl, br, tr] : [bl, tr, tl];
+      const points = ids.map((id) => [id % (p.nx + 1) * p.Lx / p.nx, Math.floor(id / (p.nx + 1)) * p.Ly / p.ny]);
+      const e = triangleMatrices(p, points), area2 = e.det;
+      const [x1, y1] = points[0], [x2, y2] = points[1], [x3, y3] = points[2];
+      const N = [((x2-x)*(y3-y) - (x3-x)*(y2-y))/area2, ((x3-x)*(y1-y) - (x1-x)*(y3-y))/area2, ((x1-x)*(y2-y) - (x2-x)*(y1-y))/area2];
+      const gx = e.bx.map((v) => v / area2), gy = e.by.map((v) => v / area2);
+      let temperature = 0, tx = 0, ty = 0;
+      for (let a = 0; a < 3; a++) { temperature += N[a] * T[ids[a]]; tx += gx[a] * T[ids[a]]; ty += gy[a] * T[ids[a]]; }
+      return { temperature, grad: [tx, ty], flux: [-p.Kxx * tx, -p.Kyy * ty] };
+    }
     const xi = 2 * (xx / (p.Lx / p.nx) - i) - 1, eta = 2 * (yy / (p.Ly / p.ny) - j) - 1;
     const ids = [nodeId(i, j, p.nx), nodeId(i + 1, j, p.nx), nodeId(i + 1, j + 1, p.nx), nodeId(i, j + 1, p.nx)];
     const q = shape(xi, eta), gx = q.dXi.map((v) => 2 * v / (p.Lx / p.nx)), gy = q.dEta.map((v) => 2 * v / (p.Ly / p.ny));
@@ -349,6 +386,6 @@
     return out;
   }
 
-  return { validate, shape, elementMatrices, assemble, factor, solveFactored, solve, evaluate, balance,
+  return { validate, shape, elementMatrices, triangleMatrices, assemble, factor, solveFactored, solve, evaluate, balance,
     MAX_NODES, MAX_STEPS, GAUSS };
 });
